@@ -8,9 +8,12 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use spin::Mutex;
 
+use super::calibration::{CALIBRATION, MAX_AGE};
 use super::circuit::{Circuit, Op};
-use super::compiler::{Native, compile};
+use super::compiler::Native;
 use super::noise::NoiseModel;
+use super::placement::place;
+use super::regions::{self, Owner};
 use super::{NOISE, Status, TOPOLOGY};
 use crate::{kprint, kprintln, time};
 
@@ -32,10 +35,14 @@ The circuit commands below work on the chip of qpu0:
   qpu add GATES       add gates to the circuit
   qpu demo bell|ghz   load a demo circuit
   qpu show            show the circuit
-  qpu compile         show what the chip really runs
+  qpu compile         show where the circuit goes and what the chip runs
   qpu compare         compare compiled and ideal result
   qpu noise off|on|P1 P2 READ DAMP   noise in percent
-  qpu submit [SHOTS]  queue the circuit, qpud runs it in the background
+  qpu calib           quality of every qubit right now (qcald keeps it fresh)
+  qpu calib now       recalibrate all free qubits
+  qpu calib drift S   let the chip drift for S seconds at once
+  qpu regions         which job uses which qubits
+  qpu submit [SHOTS] [COPIES]  queue the circuit (COPIES times), qpud runs it
   qpu jobs            list jobs
   qpu exec            run all queued jobs
   qpu result ID       show the result of a job
@@ -101,16 +108,55 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
             kprintln!("Fidelity of compiled vs. ideal circuit: {fidelity:.6}");
         }
         "noise" => noise(rest)?,
+        "calib" => calib(rest)?,
+        "regions" => show_regions(),
         "submit" => {
-            let id = super::submit(selected(), current()?, shots(rest)?)?;
-            kprintln!("Job {id} queued, qpud runs it in the background ('qpu jobs').");
+            // Optional mehrere Kopien auf einmal, wie bei einer Messreihe.
+            let (shot_text, copies) = match rest.split_once(' ') {
+                Some((s, c)) => (
+                    s,
+                    c.trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|c| (1..=8).contains(c))
+                        .ok_or("copies must be between 1 and 8")?,
+                ),
+                None => (rest, 1),
+            };
+            let shots = shots(shot_text)?;
+            let circuit = current()?;
+            let first = super::submit(selected(), circuit.clone(), shots)?;
+            for _ in 1..copies {
+                super::submit(selected(), circuit.clone(), shots)?;
+            }
+            if copies == 1 {
+                kprintln!("Job {first} queued, qpud runs it in the background ('qpu jobs').");
+            } else {
+                kprintln!(
+                    "Jobs {first}-{} queued, qpud runs them side by side where they fit.",
+                    first + copies - 1
+                );
+            }
         }
         "jobs" => jobs(),
         "exec" => {
             kprintln!("Running queued jobs ...");
             let start = time::ticks();
-            let n = super::process();
-            kprintln!("{n} job(s) done in {}.", Seconds(time::ticks() - start));
+            super::process();
+            let mut ids = Vec::new();
+            super::for_each_job(|job| {
+                if matches!(job.status, Status::Queued | Status::Running) {
+                    ids.push(job.id);
+                }
+            });
+            for &id in &ids {
+                super::wait(id);
+            }
+            kprintln!(
+                "{} job(s) done in {}.",
+                ids.len(),
+                Seconds(time::ticks() - start)
+            );
         }
         "result" => {
             let id: usize = rest.parse().map_err(|_| "expected a job number")?;
@@ -250,8 +296,19 @@ fn show(circuit: &Circuit) {
 }
 
 fn show_compiled(circuit: &Circuit) -> Result<(), &'static str> {
-    let compiled =
-        compile(circuit, &TOPOLOGY).map_err(|_| "circuit needs more qubits than the chip has")?;
+    if circuit.qubits() > TOPOLOGY.qubits() {
+        return Err("circuit needs more qubits than the chip has");
+    }
+    let noise = CALIBRATION.lock().snapshot(&TOPOLOGY, &NOISE.lock());
+    let placement = place(circuit, &TOPOLOGY, &noise, regions::available())
+        .ok_or("no free region on the chip right now, try again when jobs are done")?;
+    kprint!("Placed on qubits");
+    print_mask(placement.qubits);
+    kprintln!(
+        " (best free region now), estimated success {:.1}%",
+        placement.estimate * 100.0
+    );
+    let compiled = placement.compiled;
     kprintln!(
         "{} native gates ({} CZ), {} SWAPs inserted, depth {}",
         compiled.ops.len(),
@@ -319,7 +376,7 @@ fn jobs() {
             Status::Done(_) => "done",
             Status::Failed(_) => "failed",
         };
-        kprintln!(
+        kprint!(
             "  job {:>3} on qpu{}: {:>2} qubits, {:>3} gates, {:>5} shots, {status}",
             job.id,
             job.device,
@@ -327,6 +384,15 @@ fn jobs() {
             job.circuit.ops.len(),
             job.shots
         );
+        let qubits = match &job.status {
+            Status::Done(result) => result.qubits,
+            _ => job.qubits,
+        };
+        if qubits != 0 {
+            kprint!(", qubits");
+            print_mask(qubits);
+        }
+        kprintln!();
     });
     if !any {
         kprintln!("No jobs yet.");
@@ -349,6 +415,14 @@ fn show_result(id: usize) -> Result<(), &'static str> {
         result.swaps,
         result.depth
     );
+    if result.qubits != 0 {
+        kprint!("Ran on qubits");
+        print_mask(result.qubits);
+        if let Some(estimate) = result.estimate {
+            kprint!(", estimated success {:.1}%", estimate * 100.0);
+        }
+        kprintln!();
+    }
     let best = result.counts.first().map_or(1, |c| c.1).max(1);
     for &(bits, count) in result.counts.iter().take(MAX_HISTOGRAM_LINES) {
         kprint!("  |");
@@ -368,6 +442,113 @@ fn show_result(id: usize) -> Result<(), &'static str> {
         );
     }
     Ok(())
+}
+
+/// Gibt die Qubits einer Bitmaske aus, z. B. " 9 10 13 14".
+fn print_mask(mask: u16) {
+    for q in 0..TOPOLOGY.qubits() {
+        if mask & (1 << q) != 0 {
+            kprint!(" {q}");
+        }
+    }
+}
+
+fn calib(rest: &str) -> Result<(), &'static str> {
+    let (op, arg) = rest.split_once(' ').unwrap_or((rest, ""));
+    match op {
+        "" => {}
+        "now" => {
+            let n = super::calibrate(true);
+            kprintln!("Recalibrated {n} qubit(s); qubits in use by jobs were skipped.");
+        }
+        "drift" => {
+            let seconds: u32 = arg
+                .trim()
+                .parse()
+                .map_err(|_| "expected seconds, e.g. qpu calib drift 600")?;
+            let mut cal = CALIBRATION.lock();
+            for _ in 0..seconds.min(100_000) {
+                cal.drift(&TOPOLOGY);
+            }
+            drop(cal);
+            kprintln!("The chip drifted for {seconds} s. qcald will recalibrate what got bad.");
+        }
+        _ => return Err("usage: qpu calib [now | drift SECONDS]"),
+    }
+    let cal = CALIBRATION.lock();
+    let noise = cal.snapshot(&TOPOLOGY, &NOISE.lock());
+    kprintln!(
+        "Calibration of qpu0: {} s of drift, {} defects, {} recalibrations by qcald",
+        cal.steps,
+        cal.defects,
+        cal.recalibrations
+    );
+    kprintln!("  qubit   1q err  readout   T1 (us)  age (s)  state");
+    for q in 0..TOPOLOGY.qubits() {
+        let c = &cal.qubit[q];
+        let state = match regions::owner(q) {
+            Owner::Job(_) => "in use",
+            Owner::Calibration => "calibrating",
+            Owner::Free if c.needs_calibration() => {
+                if c.age > MAX_AGE {
+                    "old"
+                } else {
+                    "drifted"
+                }
+            }
+            Owner::Free => "ok",
+        };
+        kprintln!(
+            "  {q:>5}  {:>6.2}%  {:>6.2}%  {:>8.1}  {:>7}  {state}",
+            noise.single[q] * 100.0,
+            noise.readout[q] * 100.0,
+            noise.t1_us(q),
+            c.age
+        );
+    }
+    // Die Koppler kurz zusammengefasst: bester und schlechtester CZ.
+    let mut best = (f64::MAX, 0, 0);
+    let mut worst = (0.0, 0, 0);
+    for a in 0..TOPOLOGY.qubits() {
+        for b in TOPOLOGY.neighbors(a).filter(|&b| b > a) {
+            let p = noise.two(a, b);
+            if p < best.0 {
+                best = (p, a, b);
+            }
+            if p > worst.0 {
+                worst = (p, a, b);
+            }
+        }
+    }
+    kprintln!(
+        "  CZ error: best {:.2}% ({}-{}), worst {:.2}% ({}-{})",
+        best.0 * 100.0,
+        best.1,
+        best.2,
+        worst.0 * 100.0,
+        worst.1,
+        worst.2
+    );
+    Ok(())
+}
+
+fn show_regions() {
+    kprintln!("Qubits of qpu0 (number = job, c = calibrating, . = free):");
+    for row in 0..TOPOLOGY.rows() {
+        kprint!("  ");
+        for column in 0..TOPOLOGY.columns() {
+            match regions::owner(row * TOPOLOGY.columns() + column) {
+                Owner::Free => kprint!("   ."),
+                Owner::Calibration => kprint!("   c"),
+                Owner::Job(id) => kprint!("{id:>4}"),
+            }
+        }
+        kprintln!();
+    }
+    kprintln!(
+        "{} job(s) running side by side, one free qubit between regions.",
+        regions::jobs_running()
+    );
 }
 
 /// Gibt Timer-Ticks als Sekunden aus.
