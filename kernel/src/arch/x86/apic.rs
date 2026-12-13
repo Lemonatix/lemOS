@@ -106,6 +106,19 @@ pub fn init(madt: Option<&Madt>) {
     }
 }
 
+/// Schaltet den Local APIC der CPU ein, auf der dieser Code läuft. Für
+/// weitere CPUs: Jede hat ihren eigenen Local APIC, erreichbar unter
+/// derselben Adresse. Timer und Geräte-Interrupts bekommt sie noch keine.
+pub fn init_ap() {
+    lapic_write(
+        LAPIC_SPURIOUS,
+        APIC_SOFTWARE_ENABLE | u32::from(SPURIOUS_VECTOR),
+    );
+    lapic_write(LAPIC_LVT_TIMER, LVT_MASKED);
+    lapic_write(LAPIC_LVT_LINT0, LVT_MASKED);
+    lapic_write(LAPIC_LVT_LINT1, DELIVERY_NMI);
+}
+
 /// Beschreibung für die Shell.
 pub fn description() -> &'static str {
     if APIC_MODE.load(Ordering::Relaxed) {
