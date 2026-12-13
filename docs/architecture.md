@@ -57,6 +57,16 @@ A quantum processor does not run an operating system itself. It is driven by a c
 - `qpud` is the driver's kernel task. It sleeps until a job is submitted, then runs it in the background while the shell stays responsive. The scheduler shares the CPU between them.
 - The compiler (routing, decomposition, optimization) and the noise model belong to the driver, because they depend on the chip.
 
+## Qubits are a resource the kernel manages
+
+Other systems send a circuit to a QPU and get the whole chip for it. lemOS manages qubits the way a kernel manages memory and CPUs:
+
+- **Calibration** (`qpu/calibration.rs`): every qubit has its own gate, readout and T1 quality, every coupler its own CZ error. They start from the chip's fixed manufacturing quality and drift every second; now and then a material defect suddenly makes a qubit much worse, as on real chips.
+- **Regions** (`qpu/regions.rs`): a running job owns a connected region of the chip. Between two regions there is always a free qubit, because neighbouring qubits disturb each other (crosstalk). So several small jobs run at the same time on one QPU, each in its own `qpu-job` task.
+- **Noise-aware placement** (`qpu/placement.rs`): for a new job, regions grow from every free qubit along the best neighbours; the busiest logical qubit gets the best-connected physical one. Every candidate is compiled, and the one with the highest estimated success (product of 1 − error over all gates and readouts) wins. This is to a QPU what NUMA awareness is to a CPU scheduler.
+- **`qcald`**, the calibration service, recalibrates qubits that drifted too far or are too old. It only takes free qubits, and while it measures them no job can use them.
+- A backend takes part through `QpuBackend::claim` and `release`. Devices without regions (like `qpu1`) accept every job at once.
+
 So "lemOS for QPUs" means: lemOS runs on x86_64, ARM or RISC-V and manages one or more QPUs as devices.
 
 ## Scheduler rules
