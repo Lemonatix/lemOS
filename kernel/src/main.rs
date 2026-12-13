@@ -26,7 +26,7 @@ use core::fmt::{self, Write};
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest, RsdpRequest};
+use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest, MpRequest, RsdpRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 use spin::Mutex;
 
@@ -60,6 +60,10 @@ static MEMMAP: MemmapRequest = MemmapRequest::new();
 #[used]
 #[unsafe(link_section = ".limine_requests")]
 static RSDP: RsdpRequest = RsdpRequest::new();
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+static MP: MpRequest = MpRequest::new(0);
 
 #[used]
 #[unsafe(link_section = ".limine_requests_end")]
@@ -194,6 +198,15 @@ extern "C" fn kmain() -> ! {
         arch::wait_for_interrupt();
     }
     kprintln!("Timer running with {} Hz.", time::TIMER_HZ);
+
+    if let Some(mp) = MP.response() {
+        arch::start_secondary_cpus(mp);
+    }
+    kprintln!(
+        "SMP: {} of {} CPU(s) online.",
+        arch::cpus_online(),
+        arch::cpu_count()
+    );
 
     // Ab hier gibt es Multitasking: Der Boot-Code wird zum Task "lemsh",
     // daneben laufen "idle" und der QPU-Dienst "qpud".
