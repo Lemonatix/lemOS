@@ -4,6 +4,13 @@ All notable changes to lemOS are listed here. lemOS uses [Semantic Versioning](h
 
 ## [Unreleased]
 
+## [0.2.0] – Fundament (not released yet)
+
+Finishes phase 0.2 of the roadmap and makes the QPU a resource the kernel manages.
+
+### Kernel
+- Buddy allocator for physical memory (like Linux): contiguous, aligned blocks of 4 KiB to 4 MiB that merge back when freed; it needs no heap. `mem` shows the free blocks per size, `mem test` checks the allocator.
+
 ### Quantum
 - Qubits are a resource the kernel manages: the chip is split into regions, and several jobs run side by side on one QPU, each in its own task, with a free qubit between regions against crosstalk (`qpu regions`).
 - Every qubit and coupler has its own error rates that drift over time, with occasional sudden defects (`qpu calib`, `qpu calib drift S`).
@@ -48,4 +55,5 @@ The first version of lemOS: a Rust kernel that boots on three CPU families, a sm
 - Code under GPL-3.0, documentation and assets under CC BY 4.0.
 
 [Unreleased]: https://github.com/Lemonatix/lemOS/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/Lemonatix/lemOS/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Lemonatix/lemOS/releases/tag/v0.1.0
