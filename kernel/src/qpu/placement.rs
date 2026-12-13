@@ -53,11 +53,14 @@ pub fn place(
 
     let mut best: Option<Placement> = None;
     let mut tried: Vec<u16> = Vec::new();
-    for seed in 0..topology.qubits() {
-        if free & (1 << seed) == 0 {
-            continue;
-        }
-        let Some(region) = grow(seed, n, topology, noise, free) else {
+    // Zwei Formen je Startpunkt: ein kompakter Klumpen (gut für Schaltkreise,
+    // in denen viele Qubits miteinander reden) und eine Kette (gut für
+    // Ketten wie den Repetition Code).
+    let candidates = (0..topology.qubits())
+        .filter(|&seed| free & (1 << seed) != 0)
+        .flat_map(|seed| [(seed, false), (seed, true)]);
+    for (seed, chain) in candidates {
+        let Some(region) = grow(seed, n, topology, noise, free, chain) else {
             continue;
         };
         if tried.contains(&region) {
@@ -94,9 +97,18 @@ fn cost(q: usize, noise: &ChipNoise) -> f64 {
 }
 
 /// Lässt von `seed` aus einen zusammenhängenden Bereich mit `n` Qubits
-/// wachsen, immer um den besten freien Nachbarn.
-fn grow(seed: usize, n: usize, topology: &Topology, noise: &ChipNoise, free: u16) -> Option<u16> {
+/// wachsen, immer um den besten freien Nachbarn. Mit `chain` muss jedes neue
+/// Qubit neben dem zuletzt hinzugekommenen liegen.
+fn grow(
+    seed: usize,
+    n: usize,
+    topology: &Topology,
+    noise: &ChipNoise,
+    free: u16,
+    chain: bool,
+) -> Option<u16> {
     let mut region: u16 = 1 << seed;
+    let mut tail = seed;
     for _ in 1..n {
         let mut pick: Option<(usize, f64)> = None;
         for q in 0..topology.qubits() {
@@ -106,7 +118,7 @@ fn grow(seed: usize, n: usize, topology: &Topology, noise: &ChipNoise, free: u16
             // Bester Koppler zu einem Qubit, das schon im Bereich ist.
             let link = topology
                 .neighbors(q)
-                .filter(|&m| region & (1 << m) != 0)
+                .filter(|&m| region & (1 << m) != 0 && (!chain || m == tail))
                 .map(|m| noise.two(q, m))
                 .reduce(f64::min);
             let Some(link) = link else { continue };
@@ -115,7 +127,8 @@ fn grow(seed: usize, n: usize, topology: &Topology, noise: &ChipNoise, free: u16
                 pick = Some((q, c));
             }
         }
-        region |= 1 << pick?.0;
+        tail = pick?.0;
+        region |= 1 << tail;
     }
     Some(region)
 }
@@ -181,6 +194,16 @@ pub fn estimate(compiled: &Compiled, noise: &ChipNoise) -> f64 {
                 let p = noise.two(a, b);
                 success *= (1.0 - p) * (1.0 - p) * (1.0 - noise.damping[a]) * (1.0 - noise.damping[b]);
             }
+            Native::Measure(q, _) => success *= 1.0 - noise.readout[q],
+            // Bedingte Gatter und der Decoder: wie ein Gatter gerechnet. Die
+            // Wartezeit auf die Rückkopplung kommt hier nicht vor.
+            Native::CondX(_, q) | Native::Reset(q) => {
+                success *= (1.0 - noise.single[q]) * (1.0 - noise.damping[q]);
+            }
+            Native::Delay(q, ns) => {
+                success *= libm::exp(-(f64::from(ns)) * noise.damping[q] / super::calibration::GATE_NS);
+            }
+            Native::CondZ(..) | Native::Decode(..) => {}
         }
     }
     for &p in &compiled.final_layout {
