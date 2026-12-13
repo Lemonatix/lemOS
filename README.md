@@ -46,6 +46,7 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] preemptive round-robin scheduler with kernel tasks and guarded stacks
    - [x] start the other CPUs (SMP), all of them run tasks
    - [x] noisy QPU jobs spread their shots over all CPUs
+   - [x] SSE2 floating point in the kernel (own target `kernel/x86_64-lemos.json`), the quantum simulator is about 8 times faster
    - [ ] user mode, system calls and programs
    - [ ] ports to aarch64 and riscv64
  - Lemon shell (lemsh)
