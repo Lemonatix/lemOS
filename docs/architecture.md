@@ -51,7 +51,8 @@ Limine supports all three CPU families, so the boot path and the Limine requests
 
 A quantum processor does not run an operating system itself. It is driven by a classical computer: a program builds a circuit, the system compiles it for the chip, runs it many times (shots) and returns measurement statistics. That is why lemOS treats the QPU like Linux treats a GPU:
 
-- `qpu/` is the device driver. Today it drives a simulated 4×4 chip, later the same interface (`submit`, `process`, `result`, `wait`) can drive real hardware.
+- `qpu/backend.rs` defines the driver interface `QpuBackend` (properties, run a circuit). Every device is `qpuN` behind it: today `qpu0` is a simulated 4×4 chip with compiler and noise, `qpu1` an exact simulator without topology or noise. A driver for real hardware only implements the trait and registers itself. The split follows QDMI (properties, job, result).
+- Jobs name their device; `submit`, `process`, `result` and `wait` stay the same for every backend.
 - `qpud` is the driver's kernel task. It sleeps until a job is submitted, then runs it in the background while the shell stays responsive. The scheduler shares the CPU between them.
 - The compiler (routing, decomposition, optimization) and the noise model belong to the driver, because they depend on the chip.
 
