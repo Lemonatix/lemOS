@@ -8,6 +8,10 @@
 //! QDMI (Munich Quantum Software Stack): Eigenschaften abfragen, Job starten,
 //! Ergebnis holen.
 //!
+//! Ein Gerät kann seinen Chip in Bereiche teilen: [`QpuBackend::claim`]
+//! reserviert Qubits für einen Job, [`QpuBackend::release`] gibt sie frei.
+//! Dazwischen rechnen mehrere Jobs gleichzeitig.
+//!
 //! Heute gibt es zwei Backends:
 //! - `qpu0` [`ChipSimulator`]: ein simulierter Chip mit 4×4-Gitter, nativen
 //!   Gattern, Compiler und Rauschen. So verhält sich echte Hardware.
@@ -23,8 +27,11 @@ use alloc::vec::Vec;
 
 use spin::Mutex;
 
+use super::calibration::CALIBRATION;
 use super::circuit::Circuit;
-use super::{JobResult, NOISE, TOPOLOGY};
+use super::placement::{Placement, place};
+use super::regions::{self, Owner};
+use super::{JobId, JobResult, NOISE, TOPOLOGY};
 use crate::quantum::{MAX_QUBITS, random};
 
 /// Was ein Gerät über sich verrät.
@@ -41,13 +48,34 @@ pub struct Properties {
     pub noisy: bool,
 }
 
+/// Was ein Gerät einem Job zugeteilt hat.
+#[derive(Default)]
+pub struct Claim {
+    /// Der Bereich des Chips (Bit q = Qubit q), 0 = keine Bereiche.
+    pub qubits: u16,
+    /// Wo die Qubits des Jobs liegen, schon fertig kompiliert.
+    pub placement: Option<Placement>,
+}
+
 /// Die Schnittstelle, die jeder QPU-Treiber umsetzt.
 pub trait QpuBackend: Send + Sync {
     fn properties(&self) -> Properties;
 
+    /// Reserviert Platz für Job `job` mit `circuit`. `Ok(None)` heißt:
+    /// gerade belegt, später noch einmal versuchen. Ein Gerät ohne Bereiche
+    /// nimmt jeden Job sofort an.
+    fn claim(&self, _job: JobId, _circuit: &Circuit) -> Result<Option<Claim>, &'static str> {
+        Ok(Some(Claim::default()))
+    }
+
     /// Führt `circuit` `shots`-mal aus und zählt die Messergebnisse. Darf
-    /// lange dauern; es läuft im Kernel-Task `qpud`.
-    fn run(&self, circuit: &Circuit, shots: u32) -> Result<JobResult, &'static str>;
+    /// lange dauern; es läuft in einem eigenen Kernel-Task `qpu-job`, und
+    /// mehrere Jobs können gleichzeitig laufen.
+    fn run(&self, circuit: &Circuit, shots: u32, claim: &Claim)
+    -> Result<JobResult, &'static str>;
+
+    /// Gibt den Platz aus [`Self::claim`] wieder frei.
+    fn release(&self, _claim: &Claim) {}
 }
 
 /// Der simulierte Chip: 4×4-Gitter, nativ RZ, SX, X, CZ, mit Rauschen.
@@ -65,9 +93,42 @@ impl QpuBackend for ChipSimulator {
         }
     }
 
-    fn run(&self, circuit: &Circuit, shots: u32) -> Result<JobResult, &'static str> {
-        let noise = *NOISE.lock();
-        super::execute(circuit, shots, &noise)
+    /// Sucht auf den freien Qubits den besten Bereich (nach der aktuellen
+    /// Kalibrierung) und belegt ihn.
+    fn claim(&self, job: JobId, circuit: &Circuit) -> Result<Option<Claim>, &'static str> {
+        if circuit.qubits() > TOPOLOGY.qubits() {
+            return Err("circuit needs more qubits than the chip has");
+        }
+        // Zwischen Suchen und Belegen kann ein anderer Job zuschlagen, dann
+        // noch einmal suchen.
+        for _ in 0..3 {
+            let free = regions::available();
+            if (free.count_ones() as usize) < circuit.qubits() {
+                return Ok(None);
+            }
+            let noise = CALIBRATION.lock().snapshot(&TOPOLOGY, &NOISE.lock());
+            let Some(placement) = place(circuit, &TOPOLOGY, &noise, free) else {
+                return Ok(None);
+            };
+            if regions::claim(placement.qubits, Owner::Job(job)) {
+                return Ok(Some(Claim {
+                    qubits: placement.qubits,
+                    placement: Some(placement),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn run(&self, _circuit: &Circuit, shots: u32, claim: &Claim) -> Result<JobResult, &'static str> {
+        let placement = claim.placement.as_ref().ok_or("job has no place on the chip")?;
+        // Die Fehlerraten von jetzt, auch wenn der Chip während des Jobs driftet.
+        let noise = CALIBRATION.lock().snapshot(&TOPOLOGY, &NOISE.lock());
+        super::execute(&placement.compiled, shots, &noise, claim.qubits)
+    }
+
+    fn release(&self, claim: &Claim) {
+        regions::release(claim.qubits);
     }
 }
 
@@ -86,7 +147,7 @@ impl QpuBackend for IdealSimulator {
         }
     }
 
-    fn run(&self, circuit: &Circuit, shots: u32) -> Result<JobResult, &'static str> {
+    fn run(&self, circuit: &Circuit, shots: u32, _claim: &Claim) -> Result<JobResult, &'static str> {
         let state = circuit
             .simulate_ideal()
             .ok_or("circuit is too large for the simulator")?;
@@ -123,6 +184,8 @@ impl QpuBackend for IdealSimulator {
                 .count(),
             swaps: 0,
             depth: circuit.depth(),
+            qubits: 0,
+            estimate: None,
         })
     }
 }
