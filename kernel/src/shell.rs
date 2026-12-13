@@ -52,7 +52,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "mem",
-        help: "shows how much memory is used and free",
+        help: "shows how much memory is used and free ('mem test' checks the allocator)",
         run: mem,
     },
     Command {
@@ -207,7 +207,14 @@ fn history(_args: &str) {
     }
 }
 
-fn mem(_args: &str) {
+fn mem(args: &str) {
+    if args.trim() == "test" {
+        match frames::self_test() {
+            Ok(()) => kprintln!("Buddy allocator ok: blocks of 4 KiB to 4 MiB, aligned, merged back."),
+            Err(message) => kprintln!("Buddy allocator FAILED: {message}"),
+        }
+        return;
+    }
     let stats = frames::stats();
     let layout = frames::layout();
     let used = stats.usable - stats.free;
@@ -223,6 +230,16 @@ fn mem(_args: &str) {
         stats.free * 4 / 1024,
         stats.free
     );
+    kprint!("  free blocks (buddy allocator):");
+    for (order, count) in stats.blocks.iter().enumerate() {
+        let kib = 4usize << order;
+        if kib >= 1024 {
+            kprint!(" {}M:{count}", kib / 1024);
+        } else {
+            kprint!(" {kib}K:{count}");
+        }
+    }
+    kprintln!();
     kprintln!("Reserved by firmware and boot:");
     kprintln!("  kernel   {:>6} KiB", layout.kernel / 1024);
     kprintln!(
