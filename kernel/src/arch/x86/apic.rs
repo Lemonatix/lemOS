@@ -8,7 +8,7 @@
 //! Der 8259-PIC aus den 1980ern wird nur noch umgelegt und stummgeschaltet.
 //! Fehlt die ACPI-Tabelle MADT, bleibt er als Notlösung im Einsatz.
 
-use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
 
 use pic8259::ChainedPics;
 use spin::Mutex;
@@ -47,6 +47,8 @@ const DELIVERY_EXTINT: u32 = 0b111 << 8;
 const DELIVERY_NMI: u32 = 0b100 << 8;
 
 static LAPIC: AtomicPtr<u32> = AtomicPtr::new(core::ptr::null_mut());
+/// Startwert des Local-APIC-Timers für einen Tick, gemessen auf der ersten CPU.
+static TICKS_PER_PERIOD: AtomicU32 = AtomicU32::new(0);
 /// true, wenn Timer und Tastatur über den APIC laufen (sonst über den PIC).
 static APIC_MODE: AtomicBool = AtomicBool::new(false);
 
@@ -169,9 +171,32 @@ fn start_lapic_timer() {
     let elapsed = u32::MAX - lapic_read(LAPIC_TIMER_CURRENT);
     lapic_write(LAPIC_TIMER_INITIAL, 0);
 
-    let per_tick = elapsed / CALIBRATION_MS * 1000 / TIMER_HZ;
+    let per_tick = (elapsed / CALIBRATION_MS * 1000 / TIMER_HZ).max(1);
+    TICKS_PER_PERIOD.store(per_tick, Ordering::Relaxed);
+    start_periodic(per_tick);
+}
+
+fn start_periodic(count: u32) {
+    lapic_write(LAPIC_TIMER_DIVIDE, 0b0011); // durch 16 teilen
     lapic_write(LAPIC_LVT_TIMER, LVT_PERIODIC | u32::from(TIMER_VECTOR));
-    lapic_write(LAPIC_TIMER_INITIAL, per_tick.max(1));
+    lapic_write(LAPIC_TIMER_INITIAL, count);
+}
+
+/// Die ID des Local APIC der CPU, auf der dieser Code läuft.
+pub fn lapic_id() -> u32 {
+    if LAPIC.load(Ordering::Relaxed).is_null() {
+        return 0;
+    }
+    lapic_read(LAPIC_ID) >> 24
+}
+
+/// Startet den Timer einer weiteren CPU mit dem Wert, den die erste CPU
+/// gemessen hat. Alle Local APICs zählen gleich schnell.
+pub fn start_timer_ap() {
+    let count = TICKS_PER_PERIOD.load(Ordering::Relaxed);
+    if APIC_MODE.load(Ordering::Relaxed) && count > 0 {
+        start_periodic(count);
+    }
 }
 
 /// Stellt den PIT so ein, dass er `hz`-mal pro Sekunde auslöst.
