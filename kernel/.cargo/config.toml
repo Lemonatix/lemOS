@@ -11,3 +11,6 @@ json-target-spec = true
 
 [target.x86_64-lemos]
 rustflags = ["-C", "relocation-model=static", "-C", "code-model=kernel"]
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = ["-C", "relocation-model=static", "-C", "code-model=medium"]
