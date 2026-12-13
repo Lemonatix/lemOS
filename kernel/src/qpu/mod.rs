@@ -28,8 +28,9 @@ pub mod noise;
 pub mod topology;
 
 use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use spin::Mutex;
 
@@ -121,6 +122,75 @@ pub fn start_service() {
         }
     })
     .expect("qpud konnte nicht gestartet werden");
+}
+
+/// Rechnet `shots` verrauschte Shots verteilt auf so viele Tasks, wie CPUs
+/// laufen. Der Scheduler verteilt die Tasks auf die CPUs; jeder zählt seine
+/// Ergebnisse in eine gemeinsame Tabelle.
+fn noisy_shots_parallel(
+    chip: Chip,
+    compiled: Compiled,
+    noise: NoiseModel,
+    shots: u32,
+) -> Result<BTreeMap<usize, u32>, &'static str> {
+    struct Shared {
+        chip: Chip,
+        compiled: Compiled,
+        noise: NoiseModel,
+        counts: Mutex<BTreeMap<usize, u32>>,
+        error: Mutex<Option<&'static str>>,
+        running: AtomicUsize,
+    }
+    let workers = (crate::arch::cpus_online() as u32).clamp(1, shots.max(1));
+    let shared = Arc::new(Shared {
+        chip,
+        compiled,
+        noise,
+        counts: Mutex::new(BTreeMap::new()),
+        error: Mutex::new(None),
+        running: AtomicUsize::new(workers as usize),
+    });
+    for w in 0..workers {
+        // Die Shots möglichst gleichmäßig verteilen.
+        let mine = shots / workers + u32::from(w < shots % workers);
+        let shared = shared.clone();
+        let work = move || {
+            let n = shared.compiled.logical_qubits;
+            let mut local: BTreeMap<usize, u32> = BTreeMap::new();
+            for _ in 0..mine {
+                match shared.chip.run(&shared.compiled, &shared.noise) {
+                    Ok(mut state) => {
+                        let index = state.measure_all();
+                        let bits = shared
+                            .noise
+                            .readout(shared.chip.to_logical(index, &shared.compiled), n);
+                        *local.entry(bits).or_insert(0) += 1;
+                    }
+                    Err(message) => {
+                        *shared.error.lock() = Some(message);
+                        break;
+                    }
+                }
+            }
+            let mut counts = shared.counts.lock();
+            for (bits, count) in local {
+                *counts.entry(bits).or_insert(0) += count;
+            }
+            drop(counts);
+            shared.running.fetch_sub(1, Ordering::AcqRel);
+        };
+        if task::spawn("qpu-shots", work).is_none() {
+            return Err("no free task slot for the shot workers");
+        }
+    }
+    while shared.running.load(Ordering::Acquire) > 0 {
+        task::sleep_ms(10);
+    }
+    if let Some(message) = *shared.error.lock() {
+        return Err(message);
+    }
+    let counts = core::mem::take(&mut *shared.counts.lock());
+    Ok(counts)
 }
 
 /// Wartet, bis Job `id` fertig ist, und hilft dabei mit, falls `qpud`
@@ -215,13 +285,9 @@ pub fn execute(
             *counts.entry(bits).or_insert(0) += 1;
         }
     } else {
-        // Mit Rauschen sieht jeder Shot anders aus.
-        for _ in 0..shots {
-            let mut state = chip.run(&compiled, noise)?;
-            let index = state.measure_all();
-            let bits = noise.readout(chip.to_logical(index, &compiled), n);
-            *counts.entry(bits).or_insert(0) += 1;
-        }
+        // Mit Rauschen sieht jeder Shot anders aus, und jeder kostet einen
+        // ganzen Simulationslauf. Darum teilen wir die Shots auf alle CPUs auf.
+        counts = noisy_shots_parallel(chip, compiled.clone(), *noise, shots)?;
     }
 
     let mut counts: Vec<(usize, u32)> = counts.into_iter().collect();
