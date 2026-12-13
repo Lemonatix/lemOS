@@ -104,7 +104,10 @@ extern "x86-interrupt" fn double_fault(frame: InterruptStackFrame, _code: u64) -
 // --- Hardware-Interrupts --------------------------------------------------------
 
 extern "x86-interrupt" fn timer(_frame: InterruptStackFrame) {
-    crate::time::tick();
+    // Die Uhr zählt nur die erste CPU, sonst ginge sie N-mal so schnell.
+    if super::cpu_index() == 0 {
+        crate::time::tick();
+    }
     apic::end_of_interrupt(TIMER_VECTOR);
     // Zeitscheibe abgelaufen? Dann kommt die nächste Aufgabe an die Reihe.
     // Erst nach dem End-of-Interrupt, sonst bliebe der Timer stumm, bis
