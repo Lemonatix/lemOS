@@ -14,3 +14,6 @@ rustflags = ["-C", "relocation-model=static", "-C", "code-model=kernel"]
 
 [target.riscv64gc-unknown-none-elf]
 rustflags = ["-C", "relocation-model=static", "-C", "code-model=medium"]
+
+[target.aarch64-unknown-none]
+rustflags = ["-C", "relocation-model=static"]
