@@ -125,6 +125,20 @@ wait_for "ideal circuit: 1.000000" || finish "Boot-Test fehlgeschlagen: der QPU-
 type_keys q p u spc r u n ret
 wait_for "^Took " || finish "Boot-Test fehlgeschlagen: qpu run liefert kein Ergebnis." 1
 
+# Zwei QPU-Geräte hinter derselben Schnittstelle: Auf dem idealen Simulator
+# (qpu1) kommen bei GHZ nur |000000> und |111111> heraus.
+type_keys q p u spc d e v i c e s ret
+wait_for "qpu1  ideal-sim" || finish "Boot-Test fehlgeschlagen: qpu devices zeigt die Geräte nicht." 1
+type_keys q p u spc u s e spc 1 ret
+wait_for "Jobs now go to qpu1" || finish "Boot-Test fehlgeschlagen: qpu use 1 klappt nicht." 1
+type_keys q p u spc r u n spc 1 0 0 0 ret
+wait_for "^Job 2: 1000 shots" || finish "Boot-Test fehlgeschlagen: der ideale Simulator rechnet nicht." 1
+sleep 1
+sed -n '/^Job 2: 1000 shots/,/^Took/p' "$LOG" | grep '|[01]*>' | grep -v '|000000>\||111111>' \
+    && finish "Boot-Test fehlgeschlagen: der ideale Simulator liefert falsche Ergebnisse." 1
+type_keys q p u spc u s e spc 0 ret
+wait_for "Jobs now go to qpu0" || finish "Boot-Test fehlgeschlagen: qpu use 0 klappt nicht." 1
+
 # Speicher und Tasks.
 type_keys m e m ret
 wait_for "^  free " || finish "Boot-Test fehlgeschlagen: mem zeigt keinen Speicher an." 1
@@ -140,13 +154,13 @@ type_keys p s ret
 wait_for "\(ready\|running\) .*qpu-shots" || finish "Boot-Test fehlgeschlagen: der QPU-Job rechnet nicht im Hintergrund." 1
 type_keys e c h o spc n e b e n b e i ret
 wait_for "^nebenbei" || finish "Boot-Test fehlgeschlagen: die Shell hängt, während qpud rechnet." 1
-type_keys q p u spc w a i t spc 2 ret
-wait_for "^Job 2: 10000 shots" || finish "Boot-Test fehlgeschlagen: der Hintergrund-Job wird nicht fertig." 1
+type_keys q p u spc w a i t spc 3 ret
+wait_for "^Job 3: 10000 shots" || finish "Boot-Test fehlgeschlagen: der Hintergrund-Job wird nicht fertig." 1
 
 # Stresstest: 400 verrauschte Shots, verteilt auf einen Task je CPU. Danach
 # muss jede CPU beim Scheduler angemeldet sein.
 type_keys q p u spc r u n spc 4 0 0 ret
-wait_for "^Job 3: 400 shots" || finish "Boot-Test fehlgeschlagen: der Stresstest wird nicht fertig." 1
+wait_for "^Job 4: 400 shots" || finish "Boot-Test fehlgeschlagen: der Stresstest wird nicht fertig." 1
 wait_for "^Took " || finish "Boot-Test fehlgeschlagen: der Stresstest wird nicht fertig." 1
 type_keys p s ret
 wait_for "idle/$((TEST_CPUS - 1))" || finish "Boot-Test fehlgeschlagen: ps zeigt nicht alle CPUs." 1
