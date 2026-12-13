@@ -184,6 +184,20 @@ regions=$(grep -a "job   [567] on qpu0.*done, qubits" "$LOG" | sed 's/.*qubits//
 # Kalibrierung: qcald hält die Werte jedes Qubits aktuell.
 type_keys q p u spc c a l i b ret
 wait_for "^Calibration of qpu0" || finish "Boot-Test fehlgeschlagen: qpu calib zeigt keine Kalibrierung." 1
+
+# Echtzeit-Rückkopplung: Teleportation mit Entscheidung im Kernel klappt
+# meistens, mit dem Umweg über die Cloud nur noch zufällig.
+type_keys q p u spc t e l e p o r t spc 3 0 0 ret
+wait_for "^  cloud .*arrived correctly" 120 || finish "Boot-Test fehlgeschlagen: qpu teleport wird nicht fertig." 1
+grep -aq "^  kernel .*arrived correctly *[89][0-9]\." "$LOG" \
+    || finish "Boot-Test fehlgeschlagen: Teleportation mit Kernel-Rückkopplung klappt nicht." 1
+
+# Fehlerkorrektur: Das logische Qubit mit Kernel-Decoder hält |1> besser
+# als ein einzelnes physisches Qubit.
+type_keys q p u spc q e c spc 1 0 spc 3 0 0 ret
+wait_for "^Error correction wins\|^The physical qubit wins" 120 || finish "Boot-Test fehlgeschlagen: qpu qec wird nicht fertig." 1
+grep -aq "^Error correction wins" "$LOG" \
+    || finish "Boot-Test fehlgeschlagen: das logische Qubit ist nicht besser als das physische." 1
 type_keys p s ret
 wait_for "idle/$((TEST_CPUS - 1))" || finish "Boot-Test fehlgeschlagen: ps zeigt nicht alle CPUs." 1
 for cpu in $(seq 0 $((TEST_CPUS - 1))); do
