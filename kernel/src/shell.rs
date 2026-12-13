@@ -290,7 +290,7 @@ fn sysinfo(_args: &str) {
     kprintln!("  interrupts    {}", arch::interrupt_controller());
     kprintln!("  timer         {} Hz", time::TIMER_HZ);
     kprintln!(
-        "  QPU           virtual, {} qubits (4x4 grid), service qpud",
+        "  QPU           virtual, {} qubits (4x4 grid), services qpud and qcald",
         crate::qpu::topology::MAX_PHYSICAL
     );
 }
