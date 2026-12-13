@@ -39,7 +39,7 @@ The rule is the same as in Linux: only `arch/` may contain assembly, CPU registe
 | Interrupt controller | Local APIC + I/O APIC | GIC | PLIC / AIA |
 | Timer | Local APIC timer, calibrated with the PIT | Generic Timer | SBI timer (`stimecmp`) |
 | Page tables | 4-level, `x86_64` crate | 4-level, 4 KiB granule | Sv39 / Sv48 |
-| Context switch | save rbx, rbp, r12–r15 | save x19–x30, sp | save s0–s11, ra, sp |
+| Context switch | save rbx, rbp, r12–r15; interrupt handlers save xmm0–15 | save x19–x30, sp, FP/SIMD | save s0–s11, ra, sp, F/V state |
 | Serial console | COM1 (16550) | PL011 UART | 16550 / SBI console |
 | Keyboard | PS/2 | virtio-input (later USB) | virtio-input |
 
@@ -69,5 +69,5 @@ All CPUs run tasks. Every CPU has its own Local APIC timer and its own idle task
 
 1. Scale better on many CPUs: today all CPUs share one task table and lock. Next are per-CPU run queues with work stealing, and inter-processor interrupts so an idle CPU wakes at once instead of at its next timer tick.
 2. User mode: separate address spaces, system calls (`syscall`/`sysret`), loading programs.
-3. Faster quantum simulation: enable SSE/AVX in the kernel (custom target) and save the FPU state on context switch.
+3. Even faster quantum simulation: SSE2 is on (own target `kernel/x86_64-lemos.json`, about 8 times faster than soft-float). AVX would need XSAVE and a check of the CPU's features at boot.
 4. First port: riscv64 or aarch64 in QEMU's `virt` machine.
