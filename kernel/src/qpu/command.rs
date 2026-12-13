@@ -11,7 +11,7 @@ use super::circuit::{Circuit, Op};
 use super::compiler::{Native, compile};
 use super::noise::NoiseModel;
 use super::{NOISE, Status, TOPOLOGY};
-use crate::{interrupts, kprint, kprintln};
+use crate::{kprint, kprintln, time};
 
 const DEFAULT_SHOTS: u32 = 100;
 
@@ -31,10 +31,11 @@ Virtual QPU (4x4 qubit grid, native gates RZ SX X CZ, with noise):
   qpu compile         show what the chip really runs
   qpu compare         compare compiled and ideal result
   qpu noise off|on|P1 P2 READ DAMP   noise in percent
-  qpu submit [SHOTS]  queue the circuit as a job
+  qpu submit [SHOTS]  queue the circuit, qpud runs it in the background
   qpu jobs            list jobs
   qpu exec            run all queued jobs
   qpu result ID       show the result of a job
+  qpu wait ID         wait for a job, then show its result
   qpu run [SHOTS]     submit, exec and result in one go
 Gates: h x y z s t K | rx ry rz K DEG | cx cz swap A B";
 
@@ -88,20 +89,22 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
         "noise" => noise(rest)?,
         "submit" => {
             let id = super::submit(current()?, shots(rest)?);
-            kprintln!("Job {id} queued.");
+            kprintln!("Job {id} queued, qpud runs it in the background ('qpu jobs').");
         }
         "jobs" => jobs(),
         "exec" => {
             kprintln!("Running queued jobs ...");
-            let start = interrupts::ticks();
+            let start = time::ticks();
             let n = super::process();
-            kprintln!(
-                "{n} job(s) done in {}.",
-                Seconds(interrupts::ticks() - start)
-            );
+            kprintln!("{n} job(s) done in {}.", Seconds(time::ticks() - start));
         }
         "result" => {
             let id: usize = rest.parse().map_err(|_| "expected a job number")?;
+            show_result(id)?;
+        }
+        "wait" => {
+            let id: usize = rest.parse().map_err(|_| "expected a job number")?;
+            super::wait(id).ok_or("no such job")?;
             show_result(id)?;
         }
         "run" => {
@@ -112,10 +115,10 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
                 );
             }
             let id = super::submit(circuit, shots(rest)?);
-            let start = interrupts::ticks();
-            super::process();
+            let start = time::ticks();
+            super::wait(id);
             show_result(id)?;
-            kprintln!("Took {}.", Seconds(interrupts::ticks() - start));
+            kprintln!("Took {}.", Seconds(time::ticks() - start));
         }
         _ => return Err("unknown operation. Type 'qpu' for help."),
     }
@@ -269,6 +272,7 @@ fn jobs() {
         any = true;
         let status = match &job.status {
             Status::Queued => "queued",
+            Status::Running => "running",
             Status::Done(_) => "done",
             Status::Failed(_) => "failed",
         };
@@ -287,7 +291,9 @@ fn jobs() {
 
 fn show_result(id: usize) -> Result<(), &'static str> {
     let result = match super::result(id).ok_or("no such job")? {
-        Status::Queued => return Err("job is still queued. Run 'qpu exec'."),
+        Status::Queued | Status::Running => {
+            return Err("job is not finished yet, qpud is working on it.");
+        }
         Status::Failed(message) => return Err(message),
         Status::Done(result) => result,
     };
@@ -325,7 +331,7 @@ struct Seconds(u64);
 
 impl core::fmt::Display for Seconds {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        let hz = u64::from(interrupts::TIMER_HZ);
+        let hz = u64::from(time::TIMER_HZ);
         write!(f, "{}.{:02} s", self.0 / hz, (self.0 % hz) * 100 / hz)
     }
 }
