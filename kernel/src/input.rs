@@ -7,6 +7,11 @@ use spin::Mutex;
 
 use crate::task::{self, Event};
 
+/// Pfeiltasten haben kein Zeichen. Wir geben ihnen Zeichen aus dem
+/// Unicode-Bereich für private Nutzung, die sonst nie getippt werden.
+pub const KEY_UP: char = '\u{F700}';
+pub const KEY_DOWN: char = '\u{F701}';
+
 /// Ein Ringpuffer mit fester Größe, denn im Interrupt-Handler dürfen wir
 /// keinen Heap benutzen.
 struct KeyBuffer {
