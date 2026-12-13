@@ -63,8 +63,9 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] qubits as a managed resource: the kernel splits the chip into regions, so several jobs run side by side on one QPU, with a free qubit between them against crosstalk (`qpu regions`, `qpu submit SHOTS COPIES`)
    - [x] noise-aware placement: every qubit and coupler has its own, drifting error rates; jobs go to the best free qubits (`qpu compile` shows where and the estimated success)
    - [x] calibration service `qcald`: recalibrates qubits that drifted or got old in the background, but never qubits a job is using (`qpu calib`)
-   - [ ] hybrid real-time tasks: measure, decide classically and continue inside one circuit
-   - [ ] error correction as a kernel service: logical qubits instead of physical ones
+   - [x] dynamic circuits with real-time feedback: `measure Q BIT`, `reset`, `if BIT x|z Q`, `delay`; decisions run in the kernel next to the device (`qpu feedback kernel|user|cloud`, `qpu teleport` shows the difference)
+   - [x] error correction as a kernel service: distance-3 repetition code with a kernel decoder that uses the syndrome history (`qpu qec`: logical qubit vs. physical qubit)
+   - [ ] surface code (needs more qubits than the simulator has today), logical qubits as the default for programs
  - Filesystem and basic I/O
  - GUI prototype
  - Package manager (lemonpkg?)
