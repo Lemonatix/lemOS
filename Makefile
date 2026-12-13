@@ -15,7 +15,7 @@ LIMINE := $(BUILD)/limine
 ISO    := $(BUILD)/lemos.iso
 
 QEMU       := qemu-system-x86_64
-QEMU_FLAGS := -M q35 -m 256M -smp 2 -cdrom $(ISO) -no-reboot
+QEMU_FLAGS := -M q35 -m 256M -smp 4 -cdrom $(ISO) -no-reboot
 
 CARGO_FLAGS := $(if $(filter release,$(PROFILE)),--release,)
 
