@@ -16,6 +16,7 @@ mod idt;
 pub mod paging;
 mod ps2;
 mod serial;
+mod smp;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,6 +46,16 @@ pub fn init(boot: &BootInfo) {
 /// Wie viele CPUs die Firmware gemeldet hat (laut ACPI-MADT).
 pub fn cpu_count() -> usize {
     CPU_COUNT.load(Ordering::Relaxed)
+}
+
+/// Wie viele CPUs laufen.
+pub fn cpus_online() -> usize {
+    smp::online()
+}
+
+/// Startet die weiteren CPUs, die der Bootloader gefunden hat.
+pub fn start_secondary_cpus(mp: &limine::mp::MpRespData) {
+    smp::start(mp);
 }
 
 /// Welcher Interrupt-Controller benutzt wird (für die Shell).
