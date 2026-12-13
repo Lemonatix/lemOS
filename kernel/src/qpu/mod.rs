@@ -15,6 +15,11 @@
 //! Die Schnittstelle für Programme ist [`submit`], [`process`] und [`result`].
 //! Später kann hinter derselben Schnittstelle ein Treiber für echte Hardware
 //! stecken.
+//!
+//! Wie ein Gerätetreiber in Linux hat das QPU einen eigenen Kernel-Task,
+//! `qpud`. Er schläft, bis ein Job eingereicht wird, und rechnet ihn dann im
+//! Hintergrund, während die Shell weiter bedienbar bleibt. Der Scheduler
+//! teilt die CPU zwischen beiden auf.
 
 pub mod circuit;
 pub mod command;
@@ -24,10 +29,12 @@ pub mod topology;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use spin::Mutex;
 
 use crate::quantum::{Complex, Gate, State, gates, random};
+use crate::task::{self, Event};
 use circuit::Circuit;
 use compiler::{Compiled, Native, compile};
 use noise::NoiseModel;
@@ -55,6 +62,8 @@ pub type JobId = usize;
 #[derive(Clone, Debug)]
 pub enum Status {
     Queued,
+    /// Wird gerade gerechnet.
+    Running,
     Done(JobResult),
     Failed(&'static str),
 }
@@ -91,7 +100,39 @@ pub fn submit(circuit: Circuit, shots: u32) -> JobId {
         shots: shots.clamp(1, MAX_SHOTS),
         status: Status::Queued,
     });
+    drop(jobs);
+    SUBMITTED.fetch_add(1, Ordering::Release);
+    task::wake(Event::QpuJob);
     id
+}
+
+/// Zählt eingereichte Jobs. `qpud` vergleicht damit, ob es Neues gibt,
+/// ohne dafür eine Sperre zu brauchen.
+static SUBMITTED: AtomicU64 = AtomicU64::new(0);
+
+/// Startet den QPU-Dienst `qpud` als eigenen Kernel-Task.
+pub fn start_service() {
+    task::spawn("qpud", || {
+        loop {
+            let seen = SUBMITTED.load(Ordering::Acquire);
+            if process() == 0 {
+                task::wait_for(Event::QpuJob, || SUBMITTED.load(Ordering::Acquire) != seen);
+            }
+        }
+    })
+    .expect("qpud konnte nicht gestartet werden");
+}
+
+/// Wartet, bis Job `id` fertig ist, und hilft dabei mit, falls `qpud`
+/// gerade mit anderem beschäftigt ist.
+pub fn wait(id: JobId) -> Option<Status> {
+    loop {
+        process();
+        match result(id)? {
+            Status::Queued | Status::Running => task::sleep_ms(10),
+            status => return Some(status),
+        }
+    }
 }
 
 /// Führt alle wartenden Jobs aus. Gibt zurück, wie viele es waren.
@@ -99,11 +140,16 @@ pub fn process() -> usize {
     let mut done = 0;
     loop {
         // Den Job herausholen und die Sperre freigeben, solange er rechnet.
+        // Beim Herausholen gleich als "läuft" markieren, damit nicht
+        // `qpud` und die Shell denselben Job rechnen.
         let next = {
-            let jobs = JOBS.lock();
-            jobs.iter()
+            let mut jobs = JOBS.lock();
+            jobs.iter_mut()
                 .find(|job| matches!(job.status, Status::Queued))
-                .map(|job| (job.id, job.circuit.clone(), job.shots))
+                .map(|job| {
+                    job.status = Status::Running;
+                    (job.id, job.circuit.clone(), job.shots)
+                })
         };
         let Some((id, circuit, shots)) = next else {
             return done;
