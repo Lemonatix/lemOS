@@ -44,14 +44,14 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] physical frame allocator (bitmap) that can also free memory
    - [x] Local APIC timer and I/O APIC instead of the old 8259 PIC, CPUs found via ACPI
    - [x] preemptive round-robin scheduler with kernel tasks and guarded stacks
-   - [x] start the other CPUs (SMP); they are parked for now
-   - [ ] a run queue per CPU so all CPUs run tasks
+   - [x] start the other CPUs (SMP), all of them run tasks
+   - [x] noisy QPU jobs spread their shots over all CPUs
    - [ ] user mode, system calls and programs
    - [ ] ports to aarch64 and riscv64
  - Lemon shell (lemsh)
    - [x] help, clear, echo, reboot
    - [x] mem, ps, uptime, sysinfo, sleep
-   - [ ] history
+   - [x] history, arrow keys up/down
  - Quantum
    - [x] state-vector simulator with up to 16 qubits (lemsh command `q`)
    - [x] virtual QPU device: 4x4 qubit grid, native gates, compiler with routing, noise, job queue (lemsh command `qpu`)
@@ -108,7 +108,7 @@ kernel/
 ├── src/time.rs       # timer ticks and uptime
 ├── src/input.rs      # keyboard buffer, wakes tasks waiting for keys
 ├── src/console.rs    # text output on the framebuffer
-├── src/shell.rs      # lemsh, the shell: help, mem, ps, q, qpu, reboot, ...
+├── src/shell.rs      # lemsh, the shell: help, history, mem, ps, q, qpu, reboot, ...
 ├── src/quantum.rs    # quantum simulator (state vector, up to 16 qubits)
 ├── src/qpu/          # virtual QPU: circuits, chip topology, compiler, noise, jobs
 ├── src/logo.rs       # the lemon slice shown at boot
