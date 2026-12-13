@@ -10,6 +10,9 @@
 //! - **Amplitudendämpfung (T1):** Ein Qubit in |1> fällt mit der Zeit in |0>
 //!   zurück, weil es Energie an die Umgebung abgibt.
 //! - **Auslesefehler:** Die Messung meldet manchmal das falsche Bit.
+//!
+//! Das [`NoiseModel`] gibt die typischen Raten des Chips an. Wie gut jedes
+//! einzelne Qubit gerade ist, steht in [`super::calibration`].
 
 use crate::quantum::{Complex, Gate, State, gates, random};
 
@@ -46,28 +49,9 @@ impl NoiseModel {
     pub fn gates_are_ideal(&self) -> bool {
         self.single == 0.0 && self.two == 0.0 && self.damping == 0.0
     }
-
-    /// Rauschen nach einem Gatter auf `qubit`.
-    pub fn after_gate(&self, state: &mut State, qubit: usize, two_qubit: bool) {
-        let p = if two_qubit { self.two } else { self.single };
-        depolarize(state, qubit, p);
-        damp(state, qubit, self.damping);
-    }
-
-    /// Kippt jedes der `bits` untersten Bits mit der Auslese-Wahrscheinlichkeit.
-    pub fn readout(&self, mut value: usize, bits: usize) -> usize {
-        if self.readout > 0.0 {
-            for k in 0..bits {
-                if random() < self.readout {
-                    value ^= 1 << k;
-                }
-            }
-        }
-        value
-    }
 }
 
-fn depolarize(state: &mut State, qubit: usize, p: f64) {
+pub(super) fn depolarize(state: &mut State, qubit: usize, p: f64) {
     if p <= 0.0 || random() >= p {
         return;
     }
@@ -82,7 +66,7 @@ fn depolarize(state: &mut State, qubit: usize, p: f64) {
 /// Amplitudendämpfung als Quantensprung: Mit Wahrscheinlichkeit γ·P(1)
 /// springt das Qubit nach |0> (Kraus-Operator K1), sonst wird der |1>-Anteil
 /// etwas kleiner (K0). Danach wird wieder normiert.
-fn damp(state: &mut State, qubit: usize, gamma: f64) {
+pub(super) fn damp(state: &mut State, qubit: usize, gamma: f64) {
     if gamma <= 0.0 {
         return;
     }
