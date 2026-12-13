@@ -20,7 +20,7 @@ jobs:
           - arch: riscv64
             # Neuere Ubuntu-Versionen haben ein eigenes Paket qemu-system-riscv,
             # ältere packen RISC-V in qemu-system-misc.
-            packages: qemu-system-riscv|qemu-system-misc qemu-efi-riscv64
+            packages: qemu-system-riscv,qemu-system-misc qemu-efi-riscv64
 
     name: build (${{ matrix.arch }})
 
@@ -33,8 +33,8 @@ jobs:
           sudo apt-get update
           packages=""
           for choice in ${{ matrix.packages }}; do
-            # "a|b": das erste Paket nehmen, das es gibt.
-            for p in $(echo "$choice" | tr '|' ' '); do
+            # "a,b": das erste Paket nehmen, das es gibt.
+            for p in $(echo "$choice" | tr ',' ' '); do
               if apt-cache show "$p" >/dev/null 2>&1; then packages="$packages $p"; break; fi
             done
           done
