@@ -41,7 +41,7 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] memory management (heap)
  - Kernel core (see [docs/architecture.md](docs/architecture.md))
    - [x] architecture layer `arch/` so the core can be ported to ARM and RISC-V
-   - [x] physical frame allocator (bitmap) that can also free memory
+   - [x] physical memory: buddy allocator with contiguous blocks of 4 KiB to 4 MiB (`mem`, `mem test`)
    - [x] Local APIC timer and I/O APIC instead of the old 8259 PIC, CPUs found via ACPI
    - [x] preemptive round-robin scheduler with kernel tasks and guarded stacks
    - [x] start the other CPUs (SMP), all of them run tasks
@@ -147,7 +147,7 @@ kernel/
 │   ├── x86/          # x86_64: GDT/TSS, IDT, ACPI, APIC, paging, context switch, serial, PS/2
 │   ├── riscv64/      # riscv64: traps, SBI firmware calls (console, timer), Sv39/48 paging, context switch
 │   └── aarch64/      # aarch64: exception vectors, GICv2, generic timer, PL011 UART, 4-level paging, context switch
-├── src/frames.rs     # physical memory: bitmap frame allocator
+├── src/frames.rs     # physical memory: buddy allocator
 ├── src/allocator.rs  # kernel heap (Box, Vec, String)
 ├── src/task.rs       # tasks and the preemptive scheduler
 ├── src/time.rs       # timer ticks and uptime
