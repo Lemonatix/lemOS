@@ -30,11 +30,50 @@ pub enum Native {
     X(usize),
     /// Controlled Z zwischen zwei Nachbarn.
     Cz(usize, usize),
+    /// Messung mitten im Lauf: (Qubit, klassisches Bit).
+    Measure(usize, usize),
+    Reset(usize),
+    /// Bedingte Gatter: (klassisches Bit, Qubit). Vorher wartet der Chip,
+    /// bis die klassische Entscheidung gefallen ist.
+    CondX(usize, usize),
+    CondZ(usize, usize),
+    /// Warten: (Qubit, Nanosekunden).
+    Delay(usize, u32),
+    /// Kernel-Decoder des Repetition Codes: (a, b, c, s1, s2).
+    Decode(usize, usize, usize, usize, usize),
 }
 
 impl Native {
     pub fn is_two_qubit(&self) -> bool {
         matches!(self, Native::Cz(..))
+    }
+
+    /// Die physischen Qubits, die die Anweisung berührt (höchstens drei).
+    pub fn touched(&self) -> ([usize; 3], usize) {
+        match *self {
+            Native::Rz(q, _)
+            | Native::Sx(q)
+            | Native::X(q)
+            | Native::Measure(q, _)
+            | Native::Reset(q)
+            | Native::CondX(_, q)
+            | Native::CondZ(_, q)
+            | Native::Delay(q, _) => ([q, 0, 0], 1),
+            Native::Cz(a, b) => ([a, b, 0], 2),
+            Native::Decode(a, b, c, ..) => ([a, b, c], 3),
+        }
+    }
+
+    /// Braucht die Anweisung eine Messung oder Entscheidung im Lauf?
+    pub fn is_dynamic(&self) -> bool {
+        matches!(
+            self,
+            Native::Measure(..)
+                | Native::Reset(_)
+                | Native::CondX(..)
+                | Native::CondZ(..)
+                | Native::Decode(..)
+        )
     }
 }
 
@@ -56,16 +95,17 @@ impl Compiled {
     pub fn depth(&self, qubits: usize) -> usize {
         let mut level = alloc::vec![0usize; qubits];
         for op in &self.ops {
-            match *op {
-                Native::Rz(q, _) | Native::Sx(q) | Native::X(q) => level[q] += 1,
-                Native::Cz(a, b) => {
-                    let next = level[a].max(level[b]) + 1;
-                    level[a] = next;
-                    level[b] = next;
-                }
+            let (touched, n) = op.touched();
+            let next = touched[..n].iter().map(|&q| level[q]).max().unwrap_or(0) + 1;
+            for &q in &touched[..n] {
+                level[q] = next;
             }
         }
         level.into_iter().max().unwrap_or(0)
+    }
+
+    pub fn is_dynamic(&self) -> bool {
+        self.ops.iter().any(Native::is_dynamic)
     }
 
     pub fn two_qubit_gates(&self) -> usize {
@@ -222,6 +262,12 @@ impl Emitter {
                 self.rx(p(q), theta);
                 self.rz(p(q), FRAC_PI_2);
             }
+            Op::Measure(q, c) => self.push(Native::Measure(p(q), c)),
+            Op::Reset(q) => self.push(Native::Reset(p(q))),
+            Op::CondX(c, q) => self.push(Native::CondX(c, p(q))),
+            Op::CondZ(c, q) => self.push(Native::CondZ(c, p(q))),
+            Op::Delay(q, ns) => self.push(Native::Delay(p(q), ns)),
+            Op::Decode(a, b, c, s1, s2) => self.push(Native::Decode(p(a), p(b), p(c), s1, s2)),
             Op::Cx(..) | Op::Cz(..) | Op::Swap(..) => unreachable!(),
         }
     }
@@ -295,11 +341,12 @@ fn simplify_once(ops: &mut [Option<Native>]) -> bool {
     false
 }
 
+/// Berührt `op` das Qubit `q`? Messungen, Bedingungen und der Decoder
+/// berühren ihre Qubits auch; so fasst der Optimierer nie Gatter über sie
+/// hinweg zusammen.
 fn touches(op: &Native, q: usize) -> bool {
-    match *op {
-        Native::Rz(p, _) | Native::Sx(p) | Native::X(p) => p == q,
-        Native::Cz(a, b) => a == q || b == q,
-    }
+    let (touched, n) = op.touched();
+    touched[..n].contains(&q)
 }
 
 /// Bringt einen Winkel in den Bereich (-π, π].
