@@ -44,7 +44,8 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] physical frame allocator (bitmap) that can also free memory
    - [x] Local APIC timer and I/O APIC instead of the old 8259 PIC, CPUs found via ACPI
    - [x] preemptive round-robin scheduler with kernel tasks and guarded stacks
-   - [ ] start the other CPUs (SMP)
+   - [x] start the other CPUs (SMP); they are parked for now
+   - [ ] a run queue per CPU so all CPUs run tasks
    - [ ] user mode, system calls and programs
    - [ ] ports to aarch64 and riscv64
  - Lemon shell (lemsh)
