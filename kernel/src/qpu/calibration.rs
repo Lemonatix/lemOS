@@ -26,7 +26,7 @@ use crate::quantum::random;
 
 /// Wie lange ein Gatter dauert (Nanosekunden). Damit wird aus der Dämpfung
 /// pro Gatter die Lebensdauer T1, die man von echten Chips kennt.
-const GATE_NS: f64 = 50.0;
+pub const GATE_NS: f64 = 50.0;
 
 /// Nach so vielen Drift-Schritten (Sekunden) gilt eine Kalibrierung als alt.
 pub const MAX_AGE: u32 = 120;
