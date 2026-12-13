@@ -39,12 +39,22 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] boot via Limine into a Rust kernel and print text
    - [x] interrupts, timer and keyboard (German layout)
    - [x] memory management (heap)
+ - Kernel core (see [docs/architecture.md](docs/architecture.md))
+   - [x] architecture layer `arch/` so the core can be ported to ARM and RISC-V
+   - [x] physical frame allocator (bitmap) that can also free memory
+   - [x] Local APIC timer and I/O APIC instead of the old 8259 PIC, CPUs found via ACPI
+   - [x] preemptive round-robin scheduler with kernel tasks and guarded stacks
+   - [ ] start the other CPUs (SMP)
+   - [ ] user mode, system calls and programs
+   - [ ] ports to aarch64 and riscv64
  - Lemon shell (lemsh)
    - [x] help, clear, echo, reboot
-   - [ ] history, mem
+   - [x] mem, ps, uptime, sysinfo, sleep
+   - [ ] history
  - Quantum
    - [x] state-vector simulator with up to 16 qubits (lemsh command `q`)
    - [x] virtual QPU device: 4x4 qubit grid, native gates, compiler with routing, noise, job queue (lemsh command `qpu`)
+   - [x] QPU managed by the kernel like a device, with its own service task `qpud` that runs jobs in the background
  - Filesystem and basic I/O
  - GUI prototype
  - Package manager (lemonpkg?)
@@ -77,7 +87,7 @@ Run these from the `lemOS/` folder:
 make          # build the kernel and the bootable image build/lemos.iso
 make run      # start lemOS in QEMU (window plus serial output in your terminal)
 make run-nox  # start lemOS without a window, serial output only
-make test     # boot without a window, check boot, the shell, the quantum simulator, the QPU and reboot
+make test     # boot without a window, check boot, the shell, the quantum simulator, the QPU, multitasking and reboot
 make clean    # remove all build output
 ```
 
@@ -88,13 +98,16 @@ The first build downloads Limine into `build/limine`.
 ```plaintext
 kernel/
 ├── src/main.rs       # entry point (kmain), Limine requests, kprintln!, panic handler
-├── src/console.rs    # text output on the framebuffer
-├── src/serial.rs     # serial port COM1 (output shows up in the terminal)
-├── src/gdt.rs        # GDT and TSS (separate stack for double faults)
-├── src/interrupts.rs # IDT, CPU exceptions, PIC, timer (PIT) and PS/2 keyboard
-├── src/memory.rs     # page tables and physical frames from the Limine memory map
+├── src/arch/         # everything CPU-specific; the rest of the kernel is portable
+│   ├── mod.rs        # the contract every architecture fulfils
+│   └── x86/          # x86_64: GDT/TSS, IDT, ACPI, APIC, paging, context switch, serial, PS/2
+├── src/frames.rs     # physical memory: bitmap frame allocator
 ├── src/allocator.rs  # kernel heap (Box, Vec, String)
-├── src/shell.rs      # lemsh, the shell: help, clear, echo, q, reboot
+├── src/task.rs       # tasks and the preemptive scheduler
+├── src/time.rs       # timer ticks and uptime
+├── src/input.rs      # keyboard buffer, wakes tasks waiting for keys
+├── src/console.rs    # text output on the framebuffer
+├── src/shell.rs      # lemsh, the shell: help, mem, ps, q, qpu, reboot, ...
 ├── src/quantum.rs    # quantum simulator (state vector, up to 16 qubits)
 ├── src/qpu/          # virtual QPU: circuits, chip topology, compiler, noise, jobs
 ├── src/logo.rs       # the lemon slice shown at boot
