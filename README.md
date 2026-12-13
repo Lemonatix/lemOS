@@ -72,6 +72,35 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
 ## Contributing
 Pull requests are welcome! If you'd like to contribute code, ideas, or lemon-themed assets, please open an issue or fork the project.
 
+## Try it without building
+
+Every release on the [Releases page](https://github.com/Lemonatix/lemOS/releases) has a ready ISO image for each architecture. You only need QEMU (`sudo apt install qemu-system-x86`, on macOS `brew install qemu`).
+
+```bash
+# x86_64: opens a window, serial output in your terminal
+qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom lemos-x86_64.iso -serial stdio
+```
+
+The RISC-V and ARM images start through UEFI firmware, and the shell runs in your terminal:
+
+```bash
+# riscv64 (sudo apt install qemu-system-misc qemu-efi-riscv64)
+truncate -s 32M riscv64-vars.fd
+qemu-system-riscv64 -M virt,acpi=off -m 256M -nographic \
+  -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/qemu-efi-riscv64/RISCV_VIRT_CODE.fd \
+  -drive if=pflash,unit=1,format=raw,file=riscv64-vars.fd \
+  -drive if=none,id=boot,format=raw,file=lemos-riscv64.iso -device virtio-blk-device,drive=boot
+
+# aarch64 (sudo apt install qemu-system-arm qemu-efi-aarch64)
+truncate -s 64M aarch64-vars.fd
+qemu-system-aarch64 -M virt,acpi=off -cpu cortex-a72 -m 256M -nographic -nic none \
+  -drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd \
+  -drive if=pflash,unit=1,format=raw,file=aarch64-vars.fd \
+  -drive if=none,id=boot,format=raw,file=lemos-aarch64.iso -device virtio-blk-device,drive=boot
+```
+
+Type `help` at the `lemsh>` prompt. Good first commands: `version`, `sysinfo`, `ps`, `q bell`, `qpu demo ghz` and `qpu run`. With `-nographic`, press Ctrl+A then X to quit QEMU.
+
 ## Building and running
 
 lemOS is written in Rust and boots with the [Limine](https://github.com/limine-bootloader/limine) bootloader. You can try it in the QEMU emulator without touching your real computer.
@@ -130,6 +159,14 @@ Makefile             # build, ISO, QEMU
 scripts/boot-test.sh # headless boot test used by make test and CI
 ```
 
-## Disclaimer & Coming soon
-This is a hobbyist project and is not yet stable. Not recommended for production use (unless you're very brave), since
-lemOS is in very early development. Build and installation instructions will be published here when the first release is ready.
+## Known limitations
+
+lemOS is a hobby project in alpha. It is not meant for real work yet (unless you're very brave). Version 0.1 has:
+
+- no user mode yet: the shell and all services run inside the kernel
+- no disk, file system or network
+- one CPU core on riscv64 and aarch64, and only the serial console there (x86_64 uses all cores and the screen)
+- a German keyboard layout on x86_64
+- a simulated QPU only; real quantum hardware is planned behind the same driver interface
+
+See [CHANGELOG.md](CHANGELOG.md) for what changed in each version and the [Roadmap](#roadmap) for what comes next.
