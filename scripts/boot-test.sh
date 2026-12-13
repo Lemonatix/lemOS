@@ -106,6 +106,10 @@ wait_for "lemsh> " || finish "Boot-Test fehlgeschlagen: Shell startet nicht." 1
 type_keys e c h o spc h a l l o ret
 wait_for "^hallo" || finish "Boot-Test fehlgeschlagen: Tastatur oder echo funktioniert nicht." 1
 
+# Version, Architektur und Commit, aus dem gebaut wurde.
+type_keys v e r s i o n ret
+wait_for "^lemOS [0-9.]* (.*, commit [0-9a-f]\{7\}" || finish "Boot-Test fehlgeschlagen: version zeigt keine Version." 1
+
 # Bell-Zustand: |00> und |11> mit je 50 %.
 type_keys q spc b e l l ret
 wait_for "|11>  +0.7071" || finish "Boot-Test fehlgeschlagen: q bell liefert keinen Bell-Zustand." 1
@@ -177,7 +181,7 @@ after=$(grep -c "PID  STATE" "$LOG")
 [ "$after" -gt "$before" ] || finish "Boot-Test fehlgeschlagen: Pfeil hoch holt den letzten Befehl nicht zurück." 1
 # Deutsches Layout: Die Taste "z" liefert ein "y".
 type_keys h i s t o r z ret
-wait_for "^   1  echo hallo" || finish "Boot-Test fehlgeschlagen: history zeigt die Befehle nicht." 1
+wait_for "^   2  version" || finish "Boot-Test fehlgeschlagen: history zeigt die Befehle nicht." 1
 
 type_keys r e b o o t ret
 for _ in $(seq 10); do
