@@ -55,7 +55,7 @@ pub fn start(mp: &MpRespData) {
     let mut expected = 1;
     for (i, cpu) in others.enumerate() {
         LAPIC_IDS[i + 1].store(cpu.lapic_id, Ordering::Relaxed);
-        cpu.bootstrap(ap_main, (i + 1) as u64);
+        cpu.bootstrap(ap_entry, (i + 1) as u64);
         expected += 1;
     }
     let deadline = time::ticks() + u64::from(time::TIMER_HZ / 2);
@@ -64,7 +64,14 @@ pub fn start(mp: &MpRespData) {
     }
 }
 
-unsafe extern "C" fn ap_main(info: &MpInfo) -> ! {
+/// Hier startet eine weitere CPU. Auch sie muss erst SSE einschalten; das
+/// Argument von Limine (in rdi) bleibt dabei erhalten.
+#[unsafe(naked)]
+unsafe extern "C" fn ap_entry(_info: &MpInfo) -> ! {
+    super::enable_sse_then_jump!(ap_main)
+}
+
+extern "C" fn ap_main(info: &MpInfo) -> ! {
     let cpu = info.extra_argument() as usize;
     gdt::init_ap();
     idt::init();
