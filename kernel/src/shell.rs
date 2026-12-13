@@ -66,6 +66,11 @@ const COMMANDS: &[Command] = &[
         run: uptime,
     },
     Command {
+        name: "version",
+        help: "shows the lemOS version, the architecture and the commit",
+        run: version,
+    },
+    Command {
         name: "sysinfo",
         help: "shows the CPU architecture, CPUs, interrupts and devices",
         run: sysinfo,
@@ -262,6 +267,15 @@ fn uptime(_args: &str) {
         (s / 60) % 60,
         s % 60,
         ms % 1000
+    );
+}
+
+fn version(_args: &str) {
+    kprintln!(
+        "lemOS {} ({}, commit {})",
+        env!("CARGO_PKG_VERSION"),
+        arch::NAME,
+        env!("LEMOS_COMMIT")
     );
 }
 
