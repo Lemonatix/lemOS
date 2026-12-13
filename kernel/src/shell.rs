@@ -3,7 +3,10 @@
 //! Liest eine Zeile von der Tastatur, zerlegt sie in Befehl und Argumente und
 //! führt den Befehl aus. Mehr ist eine Shell im Kern nicht.
 
+use alloc::collections::VecDeque;
 use alloc::string::String;
+
+use spin::Mutex;
 
 use crate::{arch, clear_screen, frames, input, kprint, kprintln, task, time};
 
@@ -11,6 +14,12 @@ const PROMPT: &str = "lemsh> ";
 
 /// Längere Eingaben werden abgeschnitten.
 const MAX_LINE: usize = 256;
+
+/// So viele Befehle merkt sich die Shell.
+const HISTORY_SIZE: usize = 32;
+
+/// Die letzten Befehle, der neueste zuletzt.
+static HISTORY: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// Ein Befehl der Shell: Name, kurze Beschreibung und die Funktion, die ihn
 /// mit den Argumenten (dem Rest der Zeile) ausführt.
@@ -35,6 +44,11 @@ const COMMANDS: &[Command] = &[
         name: "echo",
         help: "prints the text after the echo",
         run: echo,
+    },
+    Command {
+        name: "history",
+        help: "lists the last commands (arrow keys up/down bring them back)",
+        run: history,
     },
     Command {
         name: "mem",
@@ -92,11 +106,33 @@ pub fn run() -> ! {
 /// Liest Zeichen in `line`, bis Enter gedrückt wird.
 fn read_line(line: &mut String) {
     line.clear();
+    // Wie weit wir mit den Pfeiltasten in der History zurück sind (0 = neue Zeile).
+    let mut back = 0;
     loop {
         match input::read_key() {
             '\n' => {
                 kprintln!();
+                remember(line);
                 return;
+            }
+            key @ (input::KEY_UP | input::KEY_DOWN) => {
+                let history = HISTORY.lock();
+                back = match key {
+                    input::KEY_UP => (back + 1).min(history.len()),
+                    _ => back.saturating_sub(1),
+                };
+                let entry = match back {
+                    0 => "",
+                    n => history[history.len() - n].as_str(),
+                };
+                // Die alte Zeile löschen und die aus der History hinschreiben.
+                for _ in line.chars() {
+                    kprint!("\u{8}");
+                }
+                line.clear();
+                line.push_str(entry);
+                drop(history);
+                kprint!("{line}");
             }
             '\u{8}' => {
                 if line.pop().is_some() {
@@ -112,6 +148,19 @@ fn read_line(line: &mut String) {
             }
         }
     }
+}
+
+/// Merkt sich eine Zeile, außer sie ist leer oder gleich der letzten.
+fn remember(line: &str) {
+    let line = line.trim();
+    let mut history = HISTORY.lock();
+    if line.is_empty() || history.back().is_some_and(|last| last == line) {
+        return;
+    }
+    if history.len() == HISTORY_SIZE {
+        history.pop_front();
+    }
+    history.push_back(String::from(line));
 }
 
 fn execute(line: &str) {
@@ -147,6 +196,12 @@ fn reboot(_args: &str) {
     arch::reboot();
 }
 
+fn history(_args: &str) {
+    for (i, line) in HISTORY.lock().iter().enumerate() {
+        kprintln!("{:>4}  {line}", i + 1);
+    }
+}
+
 fn mem(_args: &str) {
     let stats = frames::stats();
     let layout = frames::layout();
@@ -175,7 +230,7 @@ fn mem(_args: &str) {
 }
 
 fn ps(_args: &str) {
-    kprintln!("  PID  STATE       CPU      NAME");
+    kprintln!("  PID  STATE      ON  CPU TIME   NAME");
     task::for_each(|t| {
         let state = match t.state {
             task::State::Running => "running",
@@ -187,9 +242,10 @@ fn ps(_args: &str) {
         };
         let hz = u64::from(time::TIMER_HZ);
         kprintln!(
-            "  {:>3}  {:<10} {:>4}.{:02} s  {}",
+            "  {:>3}  {:<10} {:>2} {:>5}.{:02} s  {}",
             t.pid,
             state,
+            t.cpu,
             t.cpu_ticks / hz,
             (t.cpu_ticks % hz) * 100 / hz,
             t.name
@@ -213,7 +269,7 @@ fn sysinfo(_args: &str) {
     kprintln!("lemOS {}", env!("CARGO_PKG_VERSION"));
     kprintln!("  architecture  {}", arch::NAME);
     kprintln!(
-        "  CPUs          {} found, {} online (tasks run on CPU 0 so far)",
+        "  CPUs          {} found, {} online, all run tasks",
         arch::cpu_count(),
         arch::cpus_online()
     );
