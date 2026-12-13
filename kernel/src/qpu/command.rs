@@ -13,7 +13,9 @@ use super::circuit::{Circuit, Op};
 use super::compiler::Native;
 use super::noise::NoiseModel;
 use super::placement::place;
+use super::realtime::{self, FeedbackPath};
 use super::regions::{self, Owner};
+use super::{JobResult, qec as code};
 use super::{NOISE, Status, TOPOLOGY};
 use crate::{kprint, kprintln, time};
 
@@ -48,7 +50,14 @@ The circuit commands below work on the chip of qpu0:
   qpu result ID       show the result of a job
   qpu wait ID         wait for a job, then show its result
   qpu run [SHOTS]     submit, exec and result in one go
-Gates: h x y z s t K | rx ry rz K DEG | cx cz swap A B";
+  qpu feedback [kernel|user|cloud]  where decisions after a measurement run
+  qpu teleport [SHOTS]  teleportation success for each feedback path
+  qpu qec [ROUNDS] [SHOTS]  logical qubit with kernel decoder vs. physical qubit
+Gates: h x y z s t K | rx ry rz K DEG | cx cz swap A B
+Dynamic: measure K BIT | reset K | if BIT x|z K | delay K NS | decode A B C S1 S2";
+
+const TELEPORT: &str = "ry 0 60; h 1; cx 1 2; cx 0 1; h 0; measure 0 0; measure 1 1; \
+                        if 1 x 2; if 0 z 2; ry 2 -60";
 
 /// Wird von lemsh mit allem nach `qpu` aufgerufen.
 pub fn command(args: &str) {
@@ -96,7 +105,11 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
                 "bell" => "h 0; cx 0 1",
                 // Qubit 0 ist nur mit 1 und 4 verbunden, der Rest braucht SWAPs.
                 "ghz" => "h 0; cx 0 1; cx 0 2; cx 0 3; cx 0 4; cx 0 5",
-                _ => return Err("demos: bell, ghz"),
+                // Qubit 0 (Zustand RY(60°)|0>) wird auf Qubit 2 teleportiert;
+                // RY(-60°) am Ende dreht es zurück, also sollte Qubit 2 immer
+                // 0 messen.
+                "teleport" => TELEPORT,
+                _ => return Err("demos: bell, ghz, teleport"),
             };
             *CIRCUIT.lock() = Circuit::parse(text).map_err(|e| e.describe())?;
             kprintln!("Loaded: {text}");
@@ -109,6 +122,20 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
         }
         "noise" => noise(rest)?,
         "calib" => calib(rest)?,
+        "feedback" => {
+            if !rest.is_empty() {
+                let path = FeedbackPath::parse(rest).ok_or("paths: kernel, user, cloud")?;
+                realtime::set_path(path);
+            }
+            let path = realtime::path();
+            kprintln!(
+                "Feedback after mid-circuit measurements: {} ({} ns wait)",
+                path.name(),
+                path.latency_ns()
+            );
+        }
+        "teleport" => teleport(rest)?,
+        "qec" => qec(rest)?,
         "regions" => show_regions(),
         "submit" => {
             // Optional mehrere Kopien auf einmal, wie bei einer Messreihe.
@@ -291,6 +318,12 @@ fn show(circuit: &Circuit) {
             Op::Cx(a, b) => kprintln!("  cx {a} {b}"),
             Op::Cz(a, b) => kprintln!("  cz {a} {b}"),
             Op::Swap(a, b) => kprintln!("  swap {a} {b}"),
+            Op::Measure(q, c) => kprintln!("  measure {q} {c}"),
+            Op::Reset(q) => kprintln!("  reset {q}"),
+            Op::CondX(c, q) => kprintln!("  if {c} x {q}"),
+            Op::CondZ(c, q) => kprintln!("  if {c} z {q}"),
+            Op::Delay(q, ns) => kprintln!("  delay {q} {ns}"),
+            Op::Decode(a, b, c, s1, s2) => kprintln!("  decode {a} {b} {c} {s1} {s2}"),
         }
     }
 }
@@ -325,6 +358,14 @@ fn show_compiled(circuit: &Circuit) -> Result<(), &'static str> {
                 Native::Sx(q) => kprint!(" sx q{q};"),
                 Native::X(q) => kprint!(" x q{q};"),
                 Native::Cz(a, b) => kprint!(" cz q{a},q{b};"),
+                Native::Measure(q, c) => kprint!(" measure q{q}->c{c};"),
+                Native::Reset(q) => kprint!(" reset q{q};"),
+                Native::CondX(c, q) => kprint!(" if(c{c}) x q{q};"),
+                Native::CondZ(c, q) => kprint!(" if(c{c}) z q{q};"),
+                Native::Delay(q, ns) => kprint!(" delay({ns}ns) q{q};"),
+                Native::Decode(a, b, d, s1, s2) => {
+                    kprint!(" decode(c{s1},c{s2}) q{a},q{b},q{d};")
+                }
             }
         }
         kprintln!();
@@ -440,6 +481,105 @@ fn show_result(id: usize) -> Result<(), &'static str> {
             "  ... and {} more outcomes",
             result.counts.len() - MAX_HISTOGRAM_LINES
         );
+    }
+    Ok(())
+}
+
+/// Reicht `circuit` beim ausgewählten Gerät ein und wartet auf das Ergebnis.
+fn run_job(circuit: Circuit, shots: u32) -> Result<JobResult, &'static str> {
+    let id = super::submit(selected(), circuit, shots)?;
+    match super::wait(id).ok_or("no such job")? {
+        Status::Done(result) => Ok(result),
+        Status::Failed(message) => Err(message),
+        Status::Queued | Status::Running => Err("job did not finish"),
+    }
+}
+
+/// Anteil der Shots, für die `good` gilt.
+fn share(result: &JobResult, good: impl Fn(usize) -> bool) -> f64 {
+    let hits: u32 = result
+        .counts
+        .iter()
+        .filter(|&&(bits, _)| good(bits))
+        .map(|&(_, n)| n)
+        .sum();
+    f64::from(hits) / f64::from(result.shots.max(1))
+}
+
+/// Teleportation über jeden Rückkopplungs-Weg: Wie oft kommt der Zustand
+/// richtig an?
+fn teleport(rest: &str) -> Result<(), &'static str> {
+    let shots = if rest.is_empty() { 1000 } else { shots(rest)? };
+    let circuit = Circuit::parse(TELEPORT).map_err(|e| e.describe())?;
+    let before = realtime::path();
+    kprintln!("Teleporting RY(60) from qubit 0 to qubit 2, {shots} shots per path:");
+    for path in FeedbackPath::ALL {
+        realtime::set_path(path);
+        let result = run_job(circuit.clone(), shots);
+        realtime::set_path(before);
+        let result = result?;
+        kprintln!(
+            "  {:<7} {:>8} ns wait   arrived correctly {:>5.1}%",
+            path.name(),
+            path.latency_ns(),
+            share(&result, |bits| bits & 0b100 == 0) * 100.0
+        );
+    }
+    kprintln!("Deciding in the kernel keeps the qubits alive; a round trip to the cloud does not.");
+    Ok(())
+}
+
+/// Ein logisches Qubit (Repetition Code, Decoder im Kernel) gegen ein
+/// einzelnes physisches Qubit, beide gleich lange in |1>.
+fn qec(rest: &str) -> Result<(), &'static str> {
+    let mut words = rest.split_whitespace();
+    let rounds = match words.next() {
+        Some(w) => w
+            .parse::<usize>()
+            .ok()
+            .filter(|r| (1..=code::MAX_ROUNDS).contains(r))
+            .ok_or("rounds must be between 1 and 30")?,
+        None => 10,
+    };
+    let shots = match words.next() {
+        Some(w) => shots(w)?,
+        None => 500,
+    };
+    let path = realtime::path();
+    kprintln!(
+        "Keeping |1> for {rounds} rounds of {} ns ({} feedback), {shots} shots ...",
+        code::round_ns(),
+        path.name()
+    );
+    let start = time::ticks();
+    let corrections = code::corrections();
+    let physical = run_job(code::physical_memory(rounds), shots)?;
+    let logical = run_job(code::logical_memory(rounds), shots)?;
+    let p_error = share(&physical, |bits| bits & 1 == 0);
+    let l_error = share(&logical, |bits| !code::majority(bits));
+    kprint!("  physical qubit:             error {:>5.1}%", p_error * 100.0);
+    if physical.qubits != 0 {
+        kprint!("   (qubit");
+        print_mask(physical.qubits);
+        kprint!(")");
+    }
+    kprintln!();
+    kprint!("  logical qubit (5 physical): error {:>5.1}%", l_error * 100.0);
+    if logical.qubits != 0 {
+        kprint!("   (qubits");
+        print_mask(logical.qubits);
+        kprint!(")");
+    }
+    kprintln!();
+    kprintln!(
+        "  kernel decoder applied {} corrections, took {}.",
+        code::corrections() - corrections,
+        Seconds(time::ticks() - start)
+    );
+    if l_error < p_error {
+        kprintln!("Error correction wins: the logical qubit keeps its state better.");
+    } else {
+        kprintln!("The physical qubit wins here: noise or feedback is too slow for the code.");
     }
     Ok(())
 }
