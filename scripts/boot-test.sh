@@ -166,6 +166,24 @@ wait_for "^Job 3: 10000 shots" || finish "Boot-Test fehlgeschlagen: der Hintergr
 type_keys q p u spc r u n spc 4 0 0 ret
 wait_for "^Job 4: 400 shots" || finish "Boot-Test fehlgeschlagen: der Stresstest wird nicht fertig." 1
 wait_for "^Took " || finish "Boot-Test fehlgeschlagen: der Stresstest wird nicht fertig." 1
+
+# Qubit-Bereiche: Drei Bell-Jobs auf einmal laufen gleichzeitig auf
+# getrennten Bereichen des Chips. Nacheinander bekämen alle drei dieselben,
+# besten Qubits.
+type_keys q p u spc d e m o spc b e l l ret
+wait_for "^Loaded: h 0; cx 0 1[^;]*$" || finish "Boot-Test fehlgeschlagen: qpu demo bell klappt nicht." 1
+type_keys q p u spc s u b m i t spc 1 0 0 0 0 spc 3 ret
+wait_for "^Jobs 5-7 queued" || finish "Boot-Test fehlgeschlagen: mehrere Jobs auf einmal einreichen klappt nicht." 1
+type_keys q p u spc e x e c ret
+wait_for "job(s) done in" 60 || finish "Boot-Test fehlgeschlagen: die Bell-Jobs werden nicht fertig." 1
+type_keys q p u spc j o b s ret
+wait_for "job   7 on qpu0.*done, qubits" || finish "Boot-Test fehlgeschlagen: qpu jobs zeigt die Qubits nicht." 1
+regions=$(grep -a "job   [567] on qpu0.*done, qubits" "$LOG" | sed 's/.*qubits//' | sort -u | wc -l)
+[ "$regions" -eq 3 ] || finish "Boot-Test fehlgeschlagen: die Jobs liefen nicht auf getrennten Qubit-Bereichen." 1
+
+# Kalibrierung: qcald hält die Werte jedes Qubits aktuell.
+type_keys q p u spc c a l i b ret
+wait_for "^Calibration of qpu0" || finish "Boot-Test fehlgeschlagen: qpu calib zeigt keine Kalibrierung." 1
 type_keys p s ret
 wait_for "idle/$((TEST_CPUS - 1))" || finish "Boot-Test fehlgeschlagen: ps zeigt nicht alle CPUs." 1
 for cpu in $(seq 0 $((TEST_CPUS - 1))); do
