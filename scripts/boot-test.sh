@@ -91,7 +91,8 @@ type_keys p s ret
 wait_for "qpud" || finish "Boot-Test fehlgeschlagen: ps zeigt den QPU-Dienst nicht." 1
 
 # Ein Job im Hintergrund: Während qpud rechnet, muss die Shell antworten.
-type_keys q p u spc s u b m i t spc 5 0 0 ret
+# 10000 Shots, damit der Job lange genug läuft, um ihn mit ps zu sehen.
+type_keys q p u spc s u b m i t spc 1 0 0 0 0 ret
 wait_for "queued, qpud" || finish "Boot-Test fehlgeschlagen: qpu submit klappt nicht." 1
 type_keys p s ret
 # qpud verteilt die Shots auf Hilfs-Tasks (qpu-shots), die rechnen jetzt.
@@ -99,7 +100,7 @@ wait_for "\(ready\|running\) .*qpu-shots" || finish "Boot-Test fehlgeschlagen: d
 type_keys e c h o spc n e b e n b e i ret
 wait_for "^nebenbei" || finish "Boot-Test fehlgeschlagen: die Shell hängt, während qpud rechnet." 1
 type_keys q p u spc w a i t spc 2 ret
-wait_for "^Job 2: 500 shots" || finish "Boot-Test fehlgeschlagen: der Hintergrund-Job wird nicht fertig." 1
+wait_for "^Job 2: 10000 shots" || finish "Boot-Test fehlgeschlagen: der Hintergrund-Job wird nicht fertig." 1
 
 # Stresstest: 400 verrauschte Shots, verteilt auf 4 Tasks, die der Scheduler
 # auf die 4 CPUs verteilt. Danach muss jede CPU beim Scheduler angemeldet sein.
