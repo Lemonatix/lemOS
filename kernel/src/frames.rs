@@ -1,13 +1,32 @@
-//! Physischer Speicher: der Seitenrahmen-Allocator (Frame Allocator).
+//! Physischer Speicher: der Buddy-Allocator.
 //!
-//! Der Arbeitsspeicher wird in Rahmen zu 4 KiB eingeteilt. Eine Bitmap merkt
-//! sich für jeden Rahmen, ob er belegt ist (1) oder frei (0) – wie der
-//! Boot-Allocator von Linux (memblock), bevor der Buddy-Allocator übernimmt.
-//! Anders als der alte Boot-Allocator kann dieser Rahmen auch wieder
-//! zurücknehmen ([`free`]) und weiß jederzeit, wie viel frei ist ([`stats`]).
+//! Der Arbeitsspeicher ist in Rahmen zu 4 KiB eingeteilt. Wie in Linux
+//! verwaltet ein Buddy-Allocator sie in Blöcken von 2^k Rahmen (k = 0 bis
+//! [`MAX_ORDER`], also 4 KiB bis 4 MiB). Jeder Block liegt an einer Adresse,
+//! die ein Vielfaches seiner Größe ist. Sein „Buddy“ ist der gleich große
+//! Nachbar, mit dem zusammen er den nächstgrößeren Block bildet:
 //!
-//! Die Bitmap selbst liegt im ersten freien Bereich, der groß genug ist, und
-//! wird über die Higher-Half Direct Map (HHDM) beschrieben.
+//! ```text
+//! Ordnung 2: [        16 KiB         ]
+//! Ordnung 1: [  8 KiB  ][  8 KiB  ]    ← Buddies
+//! Ordnung 0: [4K][4K][4K][4K]
+//! ```
+//!
+//! - **Holen:** Aus der kleinsten Liste nehmen, die einen freien Block hat.
+//!   Ist er zu groß, wird er halbiert, und die übrige Hälfte kommt in die
+//!   Liste darunter.
+//! - **Zurückgeben:** Ist der Buddy auch frei, verschmelzen beide zum
+//!   nächstgrößeren Block, und das so lange wie möglich.
+//!
+//! So bekommt man zusammenhängende Speicherbereiche (für Geräte mit DMA,
+//! große Seiten, später Puffer für QPU-Messdaten), und der Speicher zerfällt
+//! nicht in Krümel. Beides geht in O(log n).
+//!
+//! Der Allocator braucht selbst keinen Heap (der Heap baut auf ihm auf): Die
+//! freien Blöcke bilden doppelt verkettete Listen, deren Zeiger in den
+//! Blöcken selbst stehen (über die Higher-Half Direct Map). Dazu gibt es ein
+//! Byte pro Rahmen, das sagt, ob dort ein freier oder belegter Block beginnt
+//! und welche Ordnung er hat, wie `struct page` in Linux.
 //!
 //! Dieser Code kennt keine Seitentabellen und ist deshalb für alle
 //! Architekturen gleich.
@@ -20,40 +39,99 @@ use spin::Mutex;
 
 pub const FRAME_SIZE: u64 = 4096;
 
-struct Bitmap {
-    /// Ein Bit pro Rahmen, 1 = belegt.
-    bits: &'static mut [u64],
-    /// Anzahl der Rahmen, die die Bitmap abdeckt.
-    frames: usize,
-    /// Anzahl der freien Rahmen.
+/// Größte Ordnung: Blöcke von 2^10 Rahmen = 4 MiB.
+pub const MAX_ORDER: usize = 10;
+
+/// Inhalt des Bytes pro Rahmen.
+const NOT_HEAD: u8 = 0;
+const FREE_HEAD: u8 = 0x80;
+const USED_HEAD: u8 = 0x40;
+
+struct Buddy {
+    hhdm: u64,
+    /// Ein Byte pro Rahmen: Beginnt hier ein Block, und wenn ja, welcher?
+    meta: &'static mut [u8],
+    /// Erster freier Block jeder Ordnung (physische Adresse, 0 = keiner).
+    heads: [u64; MAX_ORDER + 1],
+    /// Freie Blöcke je Ordnung.
+    counts: [usize; MAX_ORDER + 1],
+    /// Freie Rahmen insgesamt.
     free: usize,
-    /// Anzahl der Rahmen, die beim Start als frei gemeldet wurden.
+    /// Rahmen, die beim Start als frei gemeldet wurden.
     usable: usize,
-    /// Ab hier wird beim nächsten Mal gesucht.
-    hint: usize,
 }
 
-impl Bitmap {
-    fn is_used(&self, frame: usize) -> bool {
-        self.bits[frame / 64] & (1 << (frame % 64)) != 0
+/// Die Verkettung steht am Anfang jedes freien Blocks.
+#[repr(C)]
+struct Link {
+    next: u64,
+    prev: u64,
+}
+
+impl Buddy {
+    fn link(&self, address: u64) -> &'static mut Link {
+        unsafe { &mut *((self.hhdm + address) as *mut Link) }
     }
 
-    fn set_used(&mut self, frame: usize) {
-        if !self.is_used(frame) {
-            self.bits[frame / 64] |= 1 << (frame % 64);
-            self.free -= 1;
+    fn push(&mut self, frame: usize, order: usize) {
+        let address = frame as u64 * FRAME_SIZE;
+        let head = self.heads[order];
+        *self.link(address) = Link { next: head, prev: 0 };
+        if head != 0 {
+            self.link(head).prev = address;
         }
+        self.heads[order] = address;
+        self.meta[frame] = FREE_HEAD | order as u8;
+        self.counts[order] += 1;
     }
 
-    fn set_free(&mut self, frame: usize) {
-        if self.is_used(frame) {
-            self.bits[frame / 64] &= !(1 << (frame % 64));
-            self.free += 1;
+    fn remove(&mut self, frame: usize, order: usize) {
+        let address = frame as u64 * FRAME_SIZE;
+        let Link { next, prev } = *self.link(address);
+        if prev != 0 {
+            self.link(prev).next = next;
+        } else {
+            self.heads[order] = next;
         }
+        if next != 0 {
+            self.link(next).prev = prev;
+        }
+        self.meta[frame] = NOT_HEAD;
+        self.counts[order] -= 1;
+    }
+
+    fn alloc(&mut self, order: usize) -> Option<usize> {
+        let mut k = (order..=MAX_ORDER).find(|&k| self.heads[k] != 0)?;
+        let frame = (self.heads[k] / FRAME_SIZE) as usize;
+        self.remove(frame, k);
+        // Zu groß? Halbieren, die obere Hälfte bleibt frei.
+        while k > order {
+            k -= 1;
+            self.push(frame + (1 << k), k);
+        }
+        self.meta[frame] = USED_HEAD | order as u8;
+        self.free -= 1 << order;
+        Some(frame)
+    }
+
+    /// Gibt einen Block frei und verschmilzt ihn mit seinen Buddies.
+    fn release(&mut self, mut frame: usize, mut order: usize) {
+        self.free += 1 << order;
+        self.meta[frame] = NOT_HEAD;
+        while order < MAX_ORDER {
+            let buddy = frame ^ (1 << order);
+            if buddy >= self.meta.len() || self.meta[buddy] != FREE_HEAD | order as u8 {
+                break;
+            }
+            self.remove(buddy, order);
+            frame = frame.min(buddy);
+            order += 1;
+        }
+        self.push(frame, order);
     }
 }
 
-static BITMAP: Mutex<Option<Bitmap>> = Mutex::new(None);
+static BUDDY: Mutex<Option<Buddy>> = Mutex::new(None);
 
 /// Wie der physische Speicher laut Bootloader aufgeteilt ist, in Bytes.
 #[derive(Clone, Copy, Default)]
@@ -73,7 +151,7 @@ static LAYOUT: Mutex<Layout> = Mutex::new(Layout {
     framebuffer: 0,
 });
 
-/// Baut die Bitmap aus der Speicherkarte des Bootloaders.
+/// Baut die Listen aus der Speicherkarte des Bootloaders.
 pub fn init(hhdm_offset: u64, memory_map: &[&Entry]) {
     let mut layout = Layout::default();
     let mut top = 0;
@@ -97,77 +175,90 @@ pub fn init(hhdm_offset: u64, memory_map: &[&Entry]) {
     }
     *LAYOUT.lock() = layout;
 
+    // Ein Byte pro Rahmen, abgelegt im ersten freien Bereich, der reicht.
     let frames = (top / FRAME_SIZE) as usize;
-    let words = frames.div_ceil(64);
-    let bytes = (words * 8) as u64;
-
-    // Einen freien Bereich suchen, in den die Bitmap passt.
+    let bytes = frames as u64;
     let home = memory_map
         .iter()
         .find(|e| e.type_ == MEMMAP_USABLE && e.length >= bytes)
-        .expect("Kein Platz fuer die Bitmap des Frame-Allocators");
-    let bits =
-        unsafe { core::slice::from_raw_parts_mut((hhdm_offset + home.base) as *mut u64, words) };
-    bits.fill(u64::MAX);
+        .expect("Kein Platz fuer die Verwaltung des Buddy-Allocators");
+    let meta = unsafe {
+        core::slice::from_raw_parts_mut((hhdm_offset + home.base) as *mut u8, frames)
+    };
+    meta.fill(NOT_HEAD);
+    let meta_first = (home.base / FRAME_SIZE) as usize;
+    let meta_last = meta_first + bytes.div_ceil(FRAME_SIZE) as usize;
 
-    let mut bitmap = Bitmap {
-        bits,
-        frames,
+    let mut buddy = Buddy {
+        hhdm: hhdm_offset,
+        meta,
+        heads: [0; MAX_ORDER + 1],
+        counts: [0; MAX_ORDER + 1],
         free: 0,
         usable: 0,
-        hint: 0,
     };
     for entry in memory_map.iter().filter(|e| e.type_ == MEMMAP_USABLE) {
         let first = entry.base.div_ceil(FRAME_SIZE) as usize;
         let last = ((entry.base + entry.length) / FRAME_SIZE) as usize;
-        for frame in first..last {
-            bitmap.set_free(frame);
-        }
-    }
-    // Die Bitmap belegt ihre eigenen Rahmen, und Rahmen 0 geben wir nie her,
-    // damit die physische Adresse 0 immer "ungültig" bedeuten kann.
-    let own = home.base / FRAME_SIZE;
-    for frame in own..own + bytes.div_ceil(FRAME_SIZE) {
-        bitmap.set_used(frame as usize);
-    }
-    bitmap.set_used(0);
-    bitmap.usable = bitmap.free;
-    *BITMAP.lock() = Some(bitmap);
-}
-
-/// Holt einen freien Rahmen und gibt seine physische Adresse zurück.
-pub fn alloc() -> Option<u64> {
-    let mut guard = BITMAP.lock();
-    let bitmap = guard.as_mut()?;
-    let words = bitmap.bits.len();
-    let start = bitmap.hint / 64;
-    for i in 0..words {
-        let word = (start + i) % words;
-        let bits = bitmap.bits[word];
-        if bits != u64::MAX {
-            let frame = word * 64 + (!bits).trailing_zeros() as usize;
-            if frame >= bitmap.frames {
+        // Rahmen 0 geben wir nie her, damit die physische Adresse 0 immer
+        // "ungültig" bedeuten kann; die Verwaltung belegt ihre eigenen Rahmen.
+        let mut frame = first.max(1);
+        while frame < last {
+            if (meta_first..meta_last).contains(&frame) {
+                frame = meta_last;
                 continue;
             }
-            bitmap.set_used(frame);
-            bitmap.hint = frame + 1;
-            return Some(frame as u64 * FRAME_SIZE);
+            // Der größte Block, der hier ausgerichtet beginnt und passt.
+            let mut order = MAX_ORDER;
+            while order > 0
+                && (frame % (1 << order) != 0
+                    || frame + (1 << order) > last
+                    || (frame < meta_last && frame + (1 << order) > meta_first))
+            {
+                order -= 1;
+            }
+            buddy.release(frame, order);
+            frame += 1 << order;
         }
     }
-    None
+    buddy.usable = buddy.free;
+    *BUDDY.lock() = Some(buddy);
+}
+
+/// Holt einen freien Rahmen (4 KiB) und gibt seine physische Adresse zurück.
+pub fn alloc() -> Option<u64> {
+    alloc_pages(0)
+}
+
+/// Holt 2^`order` zusammenhängende Rahmen. Die Adresse ist auf die
+/// Blockgröße ausgerichtet.
+pub fn alloc_pages(order: usize) -> Option<u64> {
+    if order > MAX_ORDER {
+        return None;
+    }
+    let mut guard = BUDDY.lock();
+    let frame = guard.as_mut()?.alloc(order)?;
+    Some(frame as u64 * FRAME_SIZE)
 }
 
 /// Gibt einen Rahmen zurück, den [`alloc`] geliefert hat.
 pub fn free(address: u64) {
-    let mut guard = BITMAP.lock();
-    let bitmap = guard.as_mut().expect("frames::init wurde nicht aufgerufen");
+    free_pages(address, 0);
+}
+
+/// Gibt einen Block zurück, den [`alloc_pages`] mit derselben `order`
+/// geliefert hat.
+pub fn free_pages(address: u64, order: usize) {
+    let mut guard = BUDDY.lock();
+    let buddy = guard.as_mut().expect("frames::init wurde nicht aufgerufen");
     let frame = (address / FRAME_SIZE) as usize;
     assert!(
-        frame != 0 && frame < bitmap.frames && bitmap.is_used(frame),
-        "frames::free: Rahmen {address:#x} war gar nicht belegt"
+        address % (FRAME_SIZE << order) == 0
+            && frame < buddy.meta.len()
+            && buddy.meta[frame] == USED_HEAD | order as u8,
+        "frames::free: Block {address:#x} (Ordnung {order}) war so nicht belegt"
     );
-    bitmap.set_free(frame);
-    bitmap.hint = bitmap.hint.min(frame);
+    buddy.release(frame, order);
 }
 
 /// Belegung des physischen Speichers.
@@ -177,18 +268,57 @@ pub struct Stats {
     pub usable: usize,
     /// Davon gerade frei.
     pub free: usize,
+    /// Freie Blöcke je Ordnung (Index k = Blöcke zu 2^k Rahmen).
+    pub blocks: [usize; MAX_ORDER + 1],
 }
 
 pub fn stats() -> Stats {
-    let guard = BITMAP.lock();
-    let bitmap = guard.as_ref().expect("frames::init wurde nicht aufgerufen");
+    let guard = BUDDY.lock();
+    let buddy = guard.as_ref().expect("frames::init wurde nicht aufgerufen");
     Stats {
-        usable: bitmap.usable,
-        free: bitmap.free,
+        usable: buddy.usable,
+        free: buddy.free,
+        blocks: buddy.counts,
     }
 }
 
 /// Wie der Bootloader den Speicher aufgeteilt hat.
 pub fn layout() -> Layout {
     *LAYOUT.lock()
+}
+
+/// Selbsttest: holt Blöcke aller Größen, prüft Ausrichtung und Überlappung,
+/// gibt alles zurück und prüft, dass danach wieder genauso viel frei ist
+/// und die großen Blöcke wieder verschmolzen sind.
+pub fn self_test() -> Result<(), &'static str> {
+    let before = stats();
+    let mut taken = [(0u64, 0usize); 2 * (MAX_ORDER + 1)];
+    let mut n = 0;
+    for order in (0..=MAX_ORDER).chain(0..=MAX_ORDER) {
+        let Some(address) = alloc_pages(order) else {
+            break;
+        };
+        if address % (FRAME_SIZE << order) != 0 {
+            return Err("block is not aligned to its size");
+        }
+        let end = address + (FRAME_SIZE << order);
+        for &(a, o) in &taken[..n] {
+            if address < a + (FRAME_SIZE << o) && a < end {
+                return Err("two blocks overlap");
+            }
+        }
+        taken[n] = (address, order);
+        n += 1;
+    }
+    if n < 2 * (MAX_ORDER + 1) {
+        return Err("not enough memory for the test");
+    }
+    for &(address, order) in taken[..n].iter().rev() {
+        free_pages(address, order);
+    }
+    let after = stats();
+    if after.free != before.free || after.blocks != before.blocks {
+        return Err("memory was not merged back");
+    }
+    Ok(())
 }
