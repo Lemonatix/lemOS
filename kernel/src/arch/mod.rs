@@ -1,0 +1,45 @@
+//! Die Architektur-Schicht: alles, was von der CPU-Familie abhängt.
+//!
+//! Wie in Linux (`arch/x86`, `arch/arm64`, `arch/riscv`) steckt hier jeder
+//! Code, der Assembler, CPU-Register, Seitentabellen oder Interrupt-Controller
+//! kennt. Der restliche Kernel (Shell, Scheduler, Speicherverwaltung,
+//! Quanten-Subsystem) benutzt nur die Funktionen unten und läuft dadurch
+//! später auch auf ARM (aarch64) und RISC-V (riscv64).
+//!
+//! Jede Architektur muss liefern:
+//!
+//! | Funktion                         | Bedeutung                                          |
+//! |----------------------------------|----------------------------------------------------|
+//! | `early_init()`                   | serielle Ausgabe, so früh wie möglich              |
+//! | `init(&BootInfo)`                | Tabellen, Interrupt-Controller, Timer              |
+//! | `enable_interrupts()` / `disable_interrupts()` / `without_interrupts(f)` |   |
+//! | `wait_for_interrupt()`           | schlafen bis zum nächsten Interrupt                |
+//! | `halt() -> !`                    | für immer anhalten                                 |
+//! | `reboot() -> !`                  | neu starten                                        |
+//! | `timestamp()`                    | schneller Zykluszähler (z. B. für Zufall)          |
+//! | `serial_write(&str)`             | Text auf die serielle Schnittstelle                |
+//! | `paging::{map_memory, map_mmio, map_physical}` | Seitentabellen                       |
+//! | `context::{Context, switch, prepare}` | Kontextwechsel für den Scheduler              |
+//! | `cpu_count()`                    | Anzahl der CPUs laut Firmware                      |
+//! | `NAME`                           | Name der Architektur                               |
+//!
+//! Ein Quantenprozessor (QPU) ist dagegen keine eigene Architektur, auf der
+//! der Kernel läuft, sondern ein Gerät, das der Kernel verwaltet – genau wie
+//! eine GPU. Siehe [`crate::qpu`] und `docs/architektur.md`.
+
+#[cfg(target_arch = "x86_64")]
+mod x86;
+#[cfg(target_arch = "x86_64")]
+pub use x86::*;
+
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("lemOS laeuft bisher nur auf x86_64. aarch64 und riscv64 sind geplant.");
+
+/// Was der Bootloader dem Kernel über die Maschine verrät, unabhängig davon,
+/// welcher Bootloader und welche Architektur es ist.
+pub struct BootInfo {
+    /// Ab dieser virtuellen Adresse ist der physische Speicher eingeblendet.
+    pub hhdm_offset: u64,
+    /// Physische Adresse der ACPI-Tabellen (RSDP), falls vorhanden.
+    pub rsdp: Option<u64>,
+}
