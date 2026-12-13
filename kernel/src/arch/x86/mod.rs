@@ -47,7 +47,7 @@ macro_rules! enable_sse_then_jump {
 }
 pub(crate) use enable_sse_then_jump;
 
-/// Hier springt Limine hinein (siehe `ENTRY` in `linker.ld`).
+/// Hier springt Limine hinein (siehe `ENTRY` in `linker-x86_64.ld`).
 #[unsafe(no_mangle)]
 #[unsafe(naked)]
 pub unsafe extern "C" fn kernel_entry() -> ! {
