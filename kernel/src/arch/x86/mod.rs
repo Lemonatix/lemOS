@@ -26,6 +26,34 @@ pub const NAME: &str = "x86_64";
 
 static CPU_COUNT: AtomicUsize = AtomicUsize::new(1);
 
+/// Schaltet SSE ein und springt dann nach `$target`. SSE-Befehle sind nach
+/// dem Start verboten, bis CR0.EM gelöscht und CR4.OSFXSR gesetzt ist. Weil
+/// der Compiler SSE überall benutzen darf (auch in `memcpy`), muss das vor
+/// der ersten Zeile Rust passieren, also in Assembler.
+macro_rules! enable_sse_then_jump {
+    ($target:path) => {
+        core::arch::naked_asm!(
+            "mov rax, cr0",
+            "and rax, ~(1 << 2)", // EM aus: kein x87-Emulator
+            "or rax, 1 << 1",     // MP an: FPU-Befehle melden Taskwechsel
+            "mov cr0, rax",
+            "mov rax, cr4",
+            "or rax, (1 << 9) | (1 << 10)", // OSFXSR und OSXMMEXCPT
+            "mov cr4, rax",
+            "jmp {target}",
+            target = sym $target,
+        )
+    };
+}
+pub(crate) use enable_sse_then_jump;
+
+/// Hier springt Limine hinein (siehe `ENTRY` in `linker.ld`).
+#[unsafe(no_mangle)]
+#[unsafe(naked)]
+pub unsafe extern "C" fn kernel_entry() -> ! {
+    enable_sse_then_jump!(crate::kmain)
+}
+
 /// So früh wie möglich: die serielle Schnittstelle für Meldungen.
 pub fn early_init() {
     serial::init();
