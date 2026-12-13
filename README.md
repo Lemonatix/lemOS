@@ -48,7 +48,9 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] noisy QPU jobs spread their shots over all CPUs
    - [x] SSE2 floating point in the kernel (own target `kernel/x86_64-lemos.json`), the quantum simulator is about 8 times faster
    - [ ] user mode, system calls and programs
-   - [ ] ports to aarch64 and riscv64
+   - [x] port to riscv64: boots in QEMU (`virt`) with the shell, the scheduler and the quantum stack
+   - [ ] port to aarch64
+   - [ ] riscv64: more harts (SMP), PLIC, graphics console
  - Lemon shell (lemsh)
    - [x] help, clear, echo, reboot
    - [x] mem, ps, uptime, sysinfo, sleep
@@ -78,6 +80,7 @@ lemOS is written in Rust and boots with the [Limine](https://github.com/limine-b
 - [Rust](https://rustup.rs) via `rustup`. The right nightly toolchain installs itself the first time you build, because of `kernel/rust-toolchain.toml`.
 - QEMU, xorriso, git, make and a C compiler:
   - Ubuntu/Debian: `sudo apt install qemu-system-x86 xorriso git make gcc`
+  - for RISC-V also: `sudo apt install qemu-system-misc qemu-efi-riscv64`
   - macOS (Homebrew): `brew install qemu xorriso`
   - Windows: use [WSL](https://learn.microsoft.com/windows/wsl/install) with Ubuntu and follow the Ubuntu line.
 
@@ -86,7 +89,7 @@ lemOS is written in Rust and boots with the [Limine](https://github.com/limine-b
 Run these from the `lemOS/` folder:
 
 ```bash
-make          # build the kernel and the bootable image build/lemos.iso
+make          # build the kernel and the bootable image build/lemos-x86_64.iso
 make run      # start lemOS in QEMU (window plus serial output in your terminal)
 make run-nox  # start lemOS without a window, serial output only
 make test     # boot without a window, check boot, the shell, the quantum simulator, the QPU, multitasking and reboot
@@ -95,6 +98,8 @@ make clean    # remove all build output
 
 The first build downloads Limine into `build/limine`.
 
+lemOS runs on more than PCs. Put `ARCH=riscv64` in front to build and boot the RISC-V version, for example `make ARCH=riscv64 run-nox`. On RISC-V the shell runs on the serial console in your terminal.
+
 ### Project layout
 
 ```plaintext
@@ -102,7 +107,8 @@ kernel/
 ├── src/main.rs       # entry point (kmain), Limine requests, kprintln!, panic handler
 ├── src/arch/         # everything CPU-specific; the rest of the kernel is portable
 │   ├── mod.rs        # the contract every architecture fulfils
-│   └── x86/          # x86_64: GDT/TSS, IDT, ACPI, APIC, paging, context switch, serial, PS/2
+│   ├── x86/          # x86_64: GDT/TSS, IDT, ACPI, APIC, paging, context switch, serial, PS/2
+│   └── riscv64/      # riscv64: traps, SBI firmware calls (console, timer), Sv39/48 paging, context switch
 ├── src/frames.rs     # physical memory: bitmap frame allocator
 ├── src/allocator.rs  # kernel heap (Box, Vec, String)
 ├── src/task.rs       # tasks and the preemptive scheduler
@@ -113,7 +119,8 @@ kernel/
 ├── src/quantum.rs    # quantum simulator (state vector, up to 16 qubits)
 ├── src/qpu/          # virtual QPU: circuits, chip topology, compiler, noise, jobs
 ├── src/logo.rs       # the lemon slice shown at boot
-├── linker.ld         # places the kernel in the higher half
+├── linker-<arch>.ld  # places the kernel in the higher half, one per architecture
+├── x86_64-lemos.json # x86_64 target with SSE2 floating point
 └── rust-toolchain.toml
 boot/limine.conf     # bootloader menu
 Makefile             # build, ISO, QEMU
