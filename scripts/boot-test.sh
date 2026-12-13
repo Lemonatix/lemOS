@@ -1,6 +1,7 @@
 #!/bin/sh
 # Bootet lemOS ohne Bildschirm in QEMU und prüft:
-#   1. dass der Kernel startet und der Timer tickt ("lemOS: boot ok"),
+#   1. dass der Kernel startet, der Timer tickt ("lemOS: boot ok") und die
+#      zweite CPU anläuft (QEMU mit -smp 2),
 #   2. dass die Shell Tastendrücke annimmt und "echo" ausführt,
 #   3. dass der Quanten-Simulator einen Bell-Zustand erzeugt und 16 Qubits
 #      in den Speicher passen,
@@ -47,6 +48,7 @@ wait_for() {
 }
 
 wait_for "lemOS: boot ok" || finish "Boot-Test fehlgeschlagen: Kernel startet nicht." 1
+grep -q "SMP: 2 of 2 CPU" "$LOG" || finish "Boot-Test fehlgeschlagen: die zweite CPU startet nicht." 1
 
 # Tippt die Tasten $@ (Namen wie beim QEMU-Befehl sendkey).
 type_keys() {
