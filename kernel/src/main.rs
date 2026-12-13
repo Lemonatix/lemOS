@@ -11,25 +11,27 @@
 extern crate alloc;
 
 mod allocator;
+mod arch;
 mod console;
-mod gdt;
-mod interrupts;
+mod frames;
+mod input;
 mod logo;
-mod memory;
 mod qpu;
 mod quantum;
-mod serial;
 mod shell;
+mod task;
+mod time;
 
 use core::fmt::{self, Write};
 use core::panic::PanicInfo;
+use core::sync::atomic::{AtomicBool, Ordering};
 
-use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest};
+use limine::request::{FramebufferRequest, HhdmRequest, MemmapRequest, RsdpRequest};
 use limine::{BaseRevision, RequestsEndMarker, RequestsStartMarker};
 use spin::Mutex;
 
+use arch::BootInfo;
 use console::Console;
-use serial::Serial;
 
 // --- Anfragen an den Bootloader ---------------------------------------------
 // Limine sucht diese Strukturen im Kernel-Image und füllt die Antworten aus,
@@ -56,6 +58,10 @@ static HHDM: HhdmRequest = HhdmRequest::new();
 static MEMMAP: MemmapRequest = MemmapRequest::new();
 
 #[used]
+#[unsafe(link_section = ".limine_requests")]
+static RSDP: RsdpRequest = RsdpRequest::new();
+
+#[used]
 #[unsafe(link_section = ".limine_requests_end")]
 static REQUESTS_END: RequestsEndMarker = RequestsEndMarker::new();
 
@@ -67,17 +73,27 @@ static CONSOLE: Mutex<Option<Console>> = Mutex::new(None);
 pub fn _print(args: fmt::Arguments) {
     // Ohne Interrupts, damit uns kein Interrupt-Handler unterbricht, der
     // selbst etwas ausgeben will und dann ewig auf den Lock warten würde.
-    x86_64::instructions::interrupts::without_interrupts(|| {
-        let _ = Serial.write_fmt(args);
+    arch::without_interrupts(|| {
+        let _ = SerialWriter.write_fmt(args);
         if let Some(console) = CONSOLE.lock().as_mut() {
             let _ = console.write_fmt(args);
         }
     });
 }
 
+/// Leitet formatierten Text an die serielle Schnittstelle der Architektur.
+struct SerialWriter;
+
+impl Write for SerialWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        arch::serial_write(s);
+        Ok(())
+    }
+}
+
 /// Setzt die Schriftfarbe auf dem Bildschirm (0xRRGGBB).
 pub fn set_color(color: u32) {
-    x86_64::instructions::interrupts::without_interrupts(|| {
+    arch::without_interrupts(|| {
         if let Some(console) = CONSOLE.lock().as_mut() {
             console.set_color(color);
         }
@@ -86,7 +102,7 @@ pub fn set_color(color: u32) {
 
 /// Löscht den Bildschirm.
 pub fn clear_screen() {
-    x86_64::instructions::interrupts::without_interrupts(|| {
+    arch::without_interrupts(|| {
         if let Some(console) = CONSOLE.lock().as_mut() {
             console.clear();
         }
@@ -110,11 +126,11 @@ macro_rules! kprintln {
 
 #[unsafe(no_mangle)]
 extern "C" fn kmain() -> ! {
-    Serial::init();
+    arch::early_init();
 
     if !BASE_REVISION.is_supported() {
-        kprintln!("Fehler: Diese Limine-Version unterstuetzt unser Boot-Protokoll nicht.");
-        halt();
+        kprintln!("Error: this Limine version does not support our boot protocol.");
+        arch::halt();
     }
 
     if let Some(fb) = FRAMEBUFFER
@@ -125,34 +141,65 @@ extern "C" fn kmain() -> ! {
     }
 
     logo::show();
-    kprintln!("Welcome to lemOS {}!", env!("CARGO_PKG_VERSION"));
+    kprintln!(
+        "Welcome to lemOS {} ({})!",
+        env!("CARGO_PKG_VERSION"),
+        arch::NAME
+    );
     kprintln!("From Lemaître to Lemon: the kernel is running.");
 
     let (Some(hhdm), Some(memmap)) = (HHDM.response(), MEMMAP.response()) else {
-        kprintln!("Fehler: Limine hat keine Speicherinformationen geliefert.");
-        halt();
+        kprintln!("Error: Limine did not provide memory information.");
+        arch::halt();
     };
-    memory::init(hhdm.offset, memmap.entries());
-    allocator::init();
-    kprintln!("Heap with {} KiB is ready.", allocator::HEAP_SIZE / 1024);
+    // Je nach Boot-Protokoll-Revision ist die Adresse des RSDP physisch
+    // oder schon in der HHDM. Wir wollen sie physisch.
+    let rsdp = RSDP.response().map(|r| {
+        let address = r.address as u64;
+        address.checked_sub(hhdm.offset).unwrap_or(address)
+    });
+    let boot = BootInfo {
+        hhdm_offset: hhdm.offset,
+        rsdp,
+    };
 
-    gdt::init();
-    interrupts::init();
-    kprintln!("GDT and IDT loaded.");
+    // Speicher: erst die physischen Rahmen, dann die Seitentabellen, dann der Heap.
+    frames::init(boot.hhdm_offset, memmap.entries());
+    arch::paging::init(boot.hhdm_offset);
+    allocator::init();
+    let memory = frames::stats();
+    kprintln!(
+        "Memory: {} MiB usable, heap with {} KiB is ready.",
+        memory.usable * 4 / 1024,
+        allocator::HEAP_SIZE / 1024
+    );
+
+    arch::init(&boot);
+    kprintln!(
+        "Interrupts: {}, {} CPU(s) found.",
+        arch::interrupt_controller(),
+        arch::cpu_count()
+    );
 
     // Testet die Ausnahmebehandlung mit einem absichtlichen Breakpoint.
-    if interrupts::test_exceptions() {
+    if arch::test_exceptions() {
         kprintln!("Exception handling works.");
     } else {
         kprintln!("Warning: the breakpoint handler did not run.");
     }
 
-    x86_64::instructions::interrupts::enable();
+    arch::enable_interrupts();
     // Eine Zehntelsekunde warten, um zu sehen, dass der Timer tickt.
-    while interrupts::ticks() < u64::from(interrupts::TIMER_HZ / 10) {
-        x86_64::instructions::hlt();
+    while time::ticks() < u64::from(time::TIMER_HZ / 10) {
+        arch::wait_for_interrupt();
     }
-    kprintln!("Timer running with {} Hz.", interrupts::TIMER_HZ);
+    kprintln!("Timer running with {} Hz.", time::TIMER_HZ);
+
+    // Ab hier gibt es Multitasking: Der Boot-Code wird zum Task "lemsh",
+    // daneben laufen "idle" und der QPU-Dienst "qpud".
+    task::init("lemsh");
+    qpu::start_service();
+    kprintln!("Scheduler running, QPU service started.");
 
     // Die CI sucht nach dieser Zeile, um zu pruefen, dass das System bootet.
     kprintln!("lemOS: boot ok");
@@ -160,15 +207,20 @@ extern "C" fn kmain() -> ! {
     shell::run()
 }
 
-/// Hält die CPU an, bis ein Interrupt kommt – für immer.
-fn halt() -> ! {
-    loop {
-        unsafe { core::arch::asm!("cli; hlt") };
-    }
-}
+static PANICKING: AtomicBool = AtomicBool::new(false);
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    arch::disable_interrupts();
+    // Panik in der Panik (z. B. weil die Ausgabe selbst kaputt ist): nur
+    // noch über die serielle Schnittstelle melden und anhalten.
+    if PANICKING.swap(true, Ordering::Relaxed) {
+        arch::serial_write("\nKERNEL PANIC while panicking\n");
+        arch::halt();
+    }
+    // Die Ausgabe könnte gerade gesperrt sein, wenn die Panik mitten im
+    // Schreiben kam. Dann nicht warten, sondern die Sperre übergehen.
+    unsafe { CONSOLE.force_unlock() };
     kprintln!("\nKERNEL PANIC: {info}");
-    halt();
+    arch::halt();
 }
