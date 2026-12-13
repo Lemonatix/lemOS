@@ -4,6 +4,7 @@
 //! reicht ihn als Job ein und holt sich das Ergebnis ab.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use spin::Mutex;
 
@@ -22,8 +23,11 @@ const MAX_HISTOGRAM_LINES: usize = 16;
 static CIRCUIT: Mutex<Circuit> = Mutex::new(Circuit::new());
 
 const USAGE: &str = "\
-Virtual QPU (4x4 qubit grid, native gates RZ SX X CZ, with noise):
+QPU devices: qpu0 = simulated 4x4 chip with noise (default), qpu1 = ideal simulator.
+The circuit commands below work on the chip of qpu0:
   qpu info            chip layout and noise
+  qpu devices         list QPU devices (* = where jobs go)
+  qpu use N           send jobs to device qpuN
   qpu circuit GATES   new circuit, e.g. qpu circuit h 0; cx 0 5
   qpu add GATES       add gates to the circuit
   qpu demo bell|ghz   load a demo circuit
@@ -52,6 +56,16 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
     match op {
         "" | "help" => kprintln!("{USAGE}"),
         "info" => info(),
+        "devices" => devices(),
+        "use" => {
+            let n: usize = rest
+                .trim_start_matches("qpu")
+                .parse()
+                .map_err(|_| "expected a device number, e.g. qpu use 1")?;
+            let backend = super::backend::device(n).ok_or("no such QPU device")?;
+            SELECTED.store(n, Ordering::Relaxed);
+            kprintln!("Jobs now go to qpu{n} ({}).", backend.properties().name);
+        }
         "circuit" => {
             let circuit = Circuit::parse(rest).map_err(|e| e.describe())?;
             kprintln!(
@@ -88,7 +102,7 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
         }
         "noise" => noise(rest)?,
         "submit" => {
-            let id = super::submit(current()?, shots(rest)?);
+            let id = super::submit(selected(), current()?, shots(rest)?)?;
             kprintln!("Job {id} queued, qpud runs it in the background ('qpu jobs').");
         }
         "jobs" => jobs(),
@@ -114,7 +128,7 @@ fn run(op: &str, rest: &str) -> Result<(), &'static str> {
                     "Simulating noise on many qubits takes a while (try 'qpu noise off') ..."
                 );
             }
-            let id = super::submit(circuit, shots(rest)?);
+            let id = super::submit(selected(), circuit, shots(rest)?)?;
             let start = time::ticks();
             super::wait(id);
             show_result(id)?;
@@ -266,6 +280,35 @@ fn show_compiled(circuit: &Circuit) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Das Gerät, an das die Shell Jobs schickt.
+static SELECTED: AtomicUsize = AtomicUsize::new(0);
+
+fn selected() -> usize {
+    SELECTED.load(Ordering::Relaxed)
+}
+
+fn devices() {
+    for n in 0..super::backend::count() {
+        let Some(backend) = super::backend::device(n) else {
+            continue;
+        };
+        let p = backend.properties();
+        let mark = if n == selected() { "*" } else { " " };
+        kprintln!(
+            "{mark} qpu{n}  {:<10} {:>2} qubits  {}",
+            p.name,
+            p.qubits,
+            p.description
+        );
+        kprintln!(
+            "          coupling: {}, native gates: {}, noise: {}",
+            p.coupling.unwrap_or("all-to-all"),
+            p.native_gates,
+            if p.noisy { "yes" } else { "no" }
+        );
+    }
+}
+
 fn jobs() {
     let mut any = false;
     super::for_each_job(|job| {
@@ -277,8 +320,9 @@ fn jobs() {
             Status::Failed(_) => "failed",
         };
         kprintln!(
-            "  job {:>3}: {:>2} qubits, {:>3} gates, {:>5} shots, {status}",
+            "  job {:>3} on qpu{}: {:>2} qubits, {:>3} gates, {:>5} shots, {status}",
             job.id,
+            job.device,
             job.circuit.qubits(),
             job.circuit.ops.len(),
             job.shots
