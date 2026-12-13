@@ -10,6 +10,9 @@ All notable changes to lemOS are listed here. lemOS uses [Semantic Versioning](h
 - Noise-aware placement: jobs go to the best free qubits; `qpu compile` and the job result show the qubits and the estimated success.
 - Calibration service `qcald` recalibrates drifted or old qubits in the background, never qubits that a job is using (`qpu calib now` does it at once).
 - `qpu submit SHOTS COPIES` queues several copies of a circuit at once.
+- Dynamic circuits: `measure Q BIT`, `reset Q`, `if BIT x|z Q`, `delay Q NS` and `decode`, on both QPU devices.
+- Real-time feedback: decisions after a measurement run in the kernel; `qpu feedback kernel|user|cloud` sets how long the qubits wait, and `qpu teleport` shows the difference (about 93 % vs. 50 %).
+- Error correction as a kernel service: a logical qubit in the distance-3 repetition code with a decoder that uses the syndrome history; `qpu qec` compares it with a physical qubit.
 
 ## [0.1.0] – Alpha
 
