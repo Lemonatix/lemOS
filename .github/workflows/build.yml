@@ -10,6 +10,18 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    # Jede Architektur wird gebaut und in QEMU gebootet.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            packages: qemu-system-x86
+          - arch: riscv64
+            packages: qemu-system-misc qemu-efi-riscv64
+
+    name: build (${{ matrix.arch }})
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -17,20 +29,20 @@ jobs:
       - name: QEMU und xorriso installieren
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 xorriso
+          sudo apt-get install -y --no-install-recommends ${{ matrix.packages }} xorriso
 
       # rustup liest kernel/rust-toolchain.toml und installiert nightly automatisch.
       - name: Rust-Toolchain installieren
         run: cd kernel && rustup show
 
       - name: Kernel und ISO bauen
-        run: make
+        run: make ARCH=${{ matrix.arch }}
 
       - name: In QEMU booten
-        run: make test
+        run: make ARCH=${{ matrix.arch }} test
 
       - name: ISO hochladen
         uses: actions/upload-artifact@v4
         with:
-          name: lemos-iso
-          path: build/lemos.iso
+          name: lemos-${{ matrix.arch }}-iso
+          path: build/lemos-${{ matrix.arch }}.iso
