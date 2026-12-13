@@ -13,14 +13,16 @@
 //! ```
 //!
 //! Die Schnittstelle für Programme ist [`submit`], [`process`] und [`result`].
-//! Später kann hinter derselben Schnittstelle ein Treiber für echte Hardware
-//! stecken.
+//! Jeder Job geht an ein Gerät (`qpu0`, `qpu1`, ...). Hinter jedem Gerät
+//! steckt ein Treiber mit der Schnittstelle [`backend::QpuBackend`]: heute
+//! zwei Simulatoren, später echte Hardware.
 //!
 //! Wie ein Gerätetreiber in Linux hat das QPU einen eigenen Kernel-Task,
 //! `qpud`. Er schläft, bis ein Job eingereicht wird, und rechnet ihn dann im
 //! Hintergrund, während die Shell weiter bedienbar bleibt. Der Scheduler
 //! teilt die CPU zwischen beiden auf.
 
+pub mod backend;
 pub mod circuit;
 pub mod command;
 pub mod compiler;
@@ -84,6 +86,8 @@ pub struct JobResult {
 
 pub struct Job {
     pub id: JobId,
+    /// Das Gerät, auf dem der Job läuft (`qpuN`).
+    pub device: usize,
     pub circuit: Circuit,
     pub shots: u32,
     pub status: Status,
@@ -91,12 +95,18 @@ pub struct Job {
 
 static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 
-/// Reiht einen Schaltkreis als Job ein und gibt seine Nummer zurück.
-pub fn submit(circuit: Circuit, shots: u32) -> JobId {
+/// Reiht einen Schaltkreis als Job für das Gerät `qpuN` ein und gibt
+/// seine Nummer zurück.
+pub fn submit(device: usize, circuit: Circuit, shots: u32) -> Result<JobId, &'static str> {
+    let backend = backend::device(device).ok_or("no such QPU device")?;
+    if circuit.qubits() > backend.properties().qubits {
+        return Err("circuit needs more qubits than the device has");
+    }
     let mut jobs = JOBS.lock();
     let id = jobs.len() + 1;
     jobs.push(Job {
         id,
+        device,
         circuit,
         shots: shots.clamp(1, MAX_SHOTS),
         status: Status::Queued,
@@ -104,15 +114,17 @@ pub fn submit(circuit: Circuit, shots: u32) -> JobId {
     drop(jobs);
     SUBMITTED.fetch_add(1, Ordering::Release);
     task::wake(Event::QpuJob);
-    id
+    Ok(id)
 }
 
 /// Zählt eingereichte Jobs. `qpud` vergleicht damit, ob es Neues gibt,
 /// ohne dafür eine Sperre zu brauchen.
 static SUBMITTED: AtomicU64 = AtomicU64::new(0);
 
-/// Startet den QPU-Dienst `qpud` als eigenen Kernel-Task.
+/// Meldet die eingebauten Geräte an und startet den QPU-Dienst `qpud` als
+/// eigenen Kernel-Task.
 pub fn start_service() {
+    backend::init();
     task::spawn("qpud", || {
         loop {
             let seen = SUBMITTED.load(Ordering::Acquire);
@@ -218,14 +230,17 @@ pub fn process() -> usize {
                 .find(|job| matches!(job.status, Status::Queued))
                 .map(|job| {
                     job.status = Status::Running;
-                    (job.id, job.circuit.clone(), job.shots)
+                    (job.id, job.device, job.circuit.clone(), job.shots)
                 })
         };
-        let Some((id, circuit, shots)) = next else {
+        let Some((id, device, circuit, shots)) = next else {
             return done;
         };
-        let noise = *NOISE.lock();
-        let status = match execute(&circuit, shots, &noise) {
+        let result = match backend::device(device) {
+            Some(backend) => backend.run(&circuit, shots),
+            None => Err("the QPU device is gone"),
+        };
+        let status = match result {
             Ok(result) => Status::Done(result),
             Err(message) => Status::Failed(message),
         };
