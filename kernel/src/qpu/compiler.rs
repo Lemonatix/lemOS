@@ -39,6 +39,7 @@ impl Native {
 }
 
 /// Das Ergebnis des Compilers.
+#[derive(Clone)]
 pub struct Compiled {
     pub ops: Vec<Native>,
     /// Wie viele logische Qubits der Schaltkreis hat.
