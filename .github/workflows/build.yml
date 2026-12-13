@@ -18,7 +18,9 @@ jobs:
           - arch: x86_64
             packages: qemu-system-x86
           - arch: riscv64
-            packages: qemu-system-misc qemu-efi-riscv64
+            # Neuere Ubuntu-Versionen haben ein eigenes Paket qemu-system-riscv,
+            # ältere packen RISC-V in qemu-system-misc.
+            packages: qemu-system-riscv|qemu-system-misc qemu-efi-riscv64
 
     name: build (${{ matrix.arch }})
 
@@ -29,7 +31,14 @@ jobs:
       - name: QEMU und xorriso installieren
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ${{ matrix.packages }} xorriso
+          packages=""
+          for choice in ${{ matrix.packages }}; do
+            # "a|b": das erste Paket nehmen, das es gibt.
+            for p in $(echo "$choice" | tr '|' ' '); do
+              if apt-cache show "$p" >/dev/null 2>&1; then packages="$packages $p"; break; fi
+            done
+          done
+          sudo apt-get install -y --no-install-recommends $packages xorriso
 
       # rustup liest kernel/rust-toolchain.toml und installiert nightly automatisch.
       - name: Rust-Toolchain installieren
