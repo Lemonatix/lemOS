@@ -6,7 +6,10 @@
 #      in den Speicher passen,
 #   4. dass das virtuelle QPU einen GHZ-Schaltkreis korrekt kompiliert
 #      (Fidelity 1) und als Job ausführt,
-#   5. dass "reboot" den Rechner neu startet (QEMU beendet sich dann wegen
+#   5. dass mem und ps funktionieren und der QPU-Dienst qpud einen Job im
+#      Hintergrund rechnet, während die Shell weiter Eingaben annimmt
+#      (präemptives Multitasking),
+#   6. dass "reboot" den Rechner neu startet (QEMU beendet sich dann wegen
 #      -no-reboot von selbst).
 #
 # Aufruf: scripts/boot-test.sh <qemu> <qemu-optionen...>
@@ -75,6 +78,22 @@ type_keys q p u spc c o m p a r e ret
 wait_for "ideal circuit: 1.000000" || finish "Boot-Test fehlgeschlagen: der QPU-Compiler verändert das Ergebnis." 1
 type_keys q p u spc r u n ret
 wait_for "^Took " || finish "Boot-Test fehlgeschlagen: qpu run liefert kein Ergebnis." 1
+
+# Speicher und Tasks.
+type_keys m e m ret
+wait_for "^  free " || finish "Boot-Test fehlgeschlagen: mem zeigt keinen Speicher an." 1
+type_keys p s ret
+wait_for "qpud" || finish "Boot-Test fehlgeschlagen: ps zeigt den QPU-Dienst nicht." 1
+
+# Ein Job im Hintergrund: Während qpud rechnet, muss die Shell antworten.
+type_keys q p u spc s u b m i t spc 5 0 0 ret
+wait_for "queued, qpud" || finish "Boot-Test fehlgeschlagen: qpu submit klappt nicht." 1
+type_keys p s ret
+wait_for "\(ready\|running\) .*qpud" || finish "Boot-Test fehlgeschlagen: qpud rechnet nicht im Hintergrund." 1
+type_keys e c h o spc n e b e n b e i ret
+wait_for "^nebenbei" || finish "Boot-Test fehlgeschlagen: die Shell hängt, während qpud rechnet." 1
+type_keys q p u spc w a i t spc 2 ret
+wait_for "^Job 2: 500 shots" || finish "Boot-Test fehlgeschlagen: der Hintergrund-Job wird nicht fertig." 1
 
 type_keys r e b o o t ret
 for _ in $(seq 10); do
