@@ -1,7 +1,7 @@
 #!/bin/sh
 # Bootet lemOS ohne Bildschirm in QEMU und prüft:
 #   1. dass der Kernel startet, der Timer tickt ("lemOS: boot ok") und alle
-#      4 CPUs anlaufen (QEMU mit -smp 4),
+#      CPUs anlaufen (TEST_CPUS, auf x86_64 sind es 4),
 #   2. dass die Shell Tastendrücke annimmt und "echo" ausführt,
 #   3. dass der Quanten-Simulator einen Bell-Zustand erzeugt und 16 Qubits
 #      in den Speicher passen,
@@ -11,53 +11,94 @@
 #      Hintergrund rechnet, während die Shell weiter Eingaben annimmt
 #      (präemptives Multitasking),
 #   6. Stresstest: ein verrauschter QPU-Job verteilt seine Shots auf alle
-#      4 CPUs, und alle CPUs sind beim Scheduler angemeldet,
+#      CPUs, und alle CPUs sind beim Scheduler angemeldet,
 #   7. dass die History mit der Pfeiltaste den letzten Befehl zurückholt,
 #   8. dass "reboot" den Rechner neu startet (QEMU beendet sich dann wegen
 #      -no-reboot von selbst).
 #
 # Aufruf: scripts/boot-test.sh <qemu> <qemu-optionen...>
 # (wird von "make test" aufgerufen)
+#
+# Umgebungsvariablen (setzt das Makefile je nach Architektur):
+#   TEST_INPUT=keyboard  Tasten über die PS/2-Tastatur (QEMU-Befehl sendkey)
+#   TEST_INPUT=serial    Tasten über die serielle Konsole (z. B. RISC-V)
+#   TEST_CPUS=N          so viele CPUs müssen anlaufen
 
 set -u
+TEST_INPUT=${TEST_INPUT:-keyboard}
+TEST_CPUS=${TEST_CPUS:-4}
 LOG=build/serial.log
 MONITOR=build/monitor.fifo
+SERIAL=build/serial
 
-rm -f "$LOG" "$MONITOR"
+rm -f "$LOG" "$MONITOR" "$SERIAL.in" "$SERIAL.out"
 mkfifo "$MONITOR"
 
-# Über den QEMU-Monitor können wir Tasten "drücken" (sendkey).
-"$@" -display none -serial file:"$LOG" -monitor stdio <"$MONITOR" >/dev/null &
-qemu=$!
-exec 3>"$MONITOR"
+if [ "$TEST_INPUT" = serial ]; then
+    # Die serielle Schnittstelle hängt an zwei FIFOs: .in zum Tippen, .out
+    # zum Mitlesen.
+    mkfifo "$SERIAL.in" "$SERIAL.out"
+    "$@" -display none -chardev pipe,id=serial,path="$SERIAL" -serial chardev:serial \
+        -monitor stdio <"$MONITOR" >/dev/null &
+    qemu=$!
+    # Erst den Monitor öffnen, sonst wartet QEMU ewig auf seine Eingabe.
+    exec 3>"$MONITOR"
+    cat "$SERIAL.out" >"$LOG" &
+    exec 4>"$SERIAL.in"
+else
+    # Über den QEMU-Monitor können wir Tasten "drücken" (sendkey).
+    "$@" -display none -serial file:"$LOG" -monitor stdio <"$MONITOR" >/dev/null &
+    qemu=$!
+    exec 3>"$MONITOR"
+fi
 
 finish() {
     exec 3>&-
+    [ "$TEST_INPUT" = serial ] && exec 4>&-
     kill "$qemu" 2>/dev/null
-    rm -f "$MONITOR"
+    rm -f "$MONITOR" "$SERIAL.in" "$SERIAL.out"
     cat "$LOG" 2>/dev/null
     echo
     echo "$1"
     exit "$2"
 }
 
-# Wartet bis zu 30 Sekunden darauf, dass $1 in der seriellen Ausgabe steht.
+# Wartet bis zu $2 Sekunden (sonst 30) darauf, dass $1 in der seriellen
+# Ausgabe steht.
 wait_for() {
-    for _ in $(seq 30); do
+    for _ in $(seq "${2:-30}"); do
         grep -q "$1" "$LOG" 2>/dev/null && return 0
         sleep 1
     done
     return 1
 }
 
-wait_for "lemOS: boot ok" || finish "Boot-Test fehlgeschlagen: Kernel startet nicht." 1
-grep -q "SMP: 4 of 4 CPU" "$LOG" || finish "Boot-Test fehlgeschlagen: nicht alle 4 CPUs starten." 1
+# Mit UEFI-Firmware (RISC-V) dauert der Start länger.
+wait_for "lemOS: boot ok" 90 || finish "Boot-Test fehlgeschlagen: Kernel startet nicht." 1
+grep -q "SMP: $TEST_CPUS of $TEST_CPUS CPU" "$LOG" \
+    || finish "Boot-Test fehlgeschlagen: nicht alle $TEST_CPUS CPUs starten." 1
 
-# Tippt die Tasten $@ (Namen wie beim QEMU-Befehl sendkey).
+# Tippt die Tasten $@ (Namen wie beim QEMU-Befehl sendkey). Über die
+# serielle Konsole werden sie in Zeichen übersetzt. Damit dieselben
+# Tastenfolgen überall passen, tauschen wir dort y und z wie das deutsche
+# Tastaturlayout der PS/2-Tastatur.
 type_keys() {
     for key in "$@"; do
-        echo "sendkey $key" >&3
-        sleep 0.2
+        if [ "$TEST_INPUT" = serial ]; then
+            case "$key" in
+                spc) printf ' ' ;;
+                ret) printf '\r' ;;
+                up) printf '\033[A' ;;
+                down) printf '\033[B' ;;
+                y) printf 'z' ;;
+                z) printf 'y' ;;
+                *) printf '%s' "$key" ;;
+            esac >&4
+            sleep 0.05
+        else
+            echo "sendkey $key" >&3
+            sleep 0.2
+        fi
     done
 }
 
@@ -102,14 +143,14 @@ wait_for "^nebenbei" || finish "Boot-Test fehlgeschlagen: die Shell hängt, wäh
 type_keys q p u spc w a i t spc 2 ret
 wait_for "^Job 2: 10000 shots" || finish "Boot-Test fehlgeschlagen: der Hintergrund-Job wird nicht fertig." 1
 
-# Stresstest: 400 verrauschte Shots, verteilt auf 4 Tasks, die der Scheduler
-# auf die 4 CPUs verteilt. Danach muss jede CPU beim Scheduler angemeldet sein.
+# Stresstest: 400 verrauschte Shots, verteilt auf einen Task je CPU. Danach
+# muss jede CPU beim Scheduler angemeldet sein.
 type_keys q p u spc r u n spc 4 0 0 ret
 wait_for "^Job 3: 400 shots" || finish "Boot-Test fehlgeschlagen: der Stresstest wird nicht fertig." 1
 wait_for "^Took " || finish "Boot-Test fehlgeschlagen: der Stresstest wird nicht fertig." 1
 type_keys p s ret
-wait_for "idle/3" || finish "Boot-Test fehlgeschlagen: ps zeigt nicht alle CPUs." 1
-for cpu in 0 1 2 3; do
+wait_for "idle/$((TEST_CPUS - 1))" || finish "Boot-Test fehlgeschlagen: ps zeigt nicht alle CPUs." 1
+for cpu in $(seq 0 $((TEST_CPUS - 1))); do
     grep -q "^ *[0-9]*  [a-z:]* *$cpu .* idle/$cpu" "$LOG" \
         || finish "Boot-Test fehlgeschlagen: CPU $cpu ist nicht beim Scheduler angemeldet." 1
 done
