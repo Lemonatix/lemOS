@@ -199,6 +199,10 @@ extern "C" fn kmain() -> ! {
     }
     kprintln!("Timer running with {} Hz.", time::TIMER_HZ);
 
+    // Ab hier gibt es Multitasking: Der Boot-Code wird zum Task "lemsh",
+    // daneben laufen die Leerlauf-Tasks und der QPU-Dienst "qpud".
+    task::init("lemsh");
+    // Die weiteren CPUs melden sich beim Scheduler an und rechnen mit.
     if let Some(mp) = MP.response() {
         arch::start_secondary_cpus(mp);
     }
@@ -207,10 +211,6 @@ extern "C" fn kmain() -> ! {
         arch::cpus_online(),
         arch::cpu_count()
     );
-
-    // Ab hier gibt es Multitasking: Der Boot-Code wird zum Task "lemsh",
-    // daneben laufen "idle" und der QPU-Dienst "qpud".
-    task::init("lemsh");
     qpu::start_service();
     kprintln!("Scheduler running, QPU service started.");
 
