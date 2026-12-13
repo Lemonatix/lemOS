@@ -7,8 +7,11 @@
 //! wo die neue Aufgabe zuletzt selbst `switch` aufgerufen hat.
 //!
 //! Alle anderen Register hat der Aufrufer schon gesichert – im Fall des
-//! Timer-Interrupts der Interrupt-Handler. Gleitkomma-Register gibt es im
-//! Kernel nicht (soft-float), die müssen also nicht mit.
+//! Timer-Interrupts der Interrupt-Handler. Das gilt auch für die
+//! SSE-Register xmm0–xmm15: Laut Aufrufkonvention darf jede Funktion sie
+//! verändern, also sichert sie ein freiwilliger Wechsel nie, und ein
+//! Interrupt-Handler (`extern "x86-interrupt"`) sichert sie alle selbst.
+//! Das Steuerregister MXCSR ändert im Kernel niemand.
 
 use core::arch::naked_asm;
 
