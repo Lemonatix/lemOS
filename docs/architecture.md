@@ -2,7 +2,7 @@
 
 lemOS has two goals that shape the kernel:
 
-1. Run on ordinary computers: **x86_64** today, **ARM (aarch64)** and **RISC-V (riscv64)** next.
+1. Run on ordinary computers: **x86_64** today, **ARM (aarch64)** and **RISC-V (riscv64)** boot too (one core each so far).
 2. Be the operating system for **quantum computers**, where the QPU is a co-processor that the kernel manages.
 
 This page explains how the kernel is split so both goals stay reachable. It is licensed under CC BY 4.0 like all docs.
@@ -26,7 +26,8 @@ This page explains how the kernel is split so both goals stay reachable. It is l
 │        context switch, COM1 serial, PS/2 keyboard             │
 │  riscv64/  traps, SBI console and timer, Sv39/Sv48 paging,    │
 │            context switch                                     │
-│  aarch64/  (planned)                                          │
+│  aarch64/  exception vectors, GICv2, generic timer, PL011,    │
+│            4-level paging, context switch                     │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -34,18 +35,18 @@ The rule is the same as in Linux: only `arch/` may contain assembly, CPU registe
 
 ## What a new architecture has to provide
 
-| Area | x86_64 (done) | aarch64 (planned) | riscv64 (boots, 1 hart) |
+| Area | x86_64 (done) | aarch64 (boots, 1 core) | riscv64 (boots, 1 hart) |
 |------|---------------|-------------------|-------------------|
 | Boot | Limine | Limine (UEFI) | Limine (UEFI) |
-| Hardware description | ACPI (MADT) | ACPI or Device Tree | Device Tree |
-| Interrupt controller | Local APIC + I/O APIC | GIC | timer via SBI; PLIC / AIA planned |
-| Timer | Local APIC timer, calibrated with the PIT | Generic Timer | SBI timer (`stimecmp`) |
+| Hardware description | ACPI (MADT) | Device Tree (QEMU `acpi=off`) | Device Tree |
+| Interrupt controller | Local APIC + I/O APIC | GICv2 | timer via SBI; PLIC / AIA planned |
+| Timer | Local APIC timer, calibrated with the PIT | Generic Timer (virtual timer, PPI 27) | SBI timer (`stimecmp`) |
 | Page tables | 4-level, `x86_64` crate | 4-level, 4 KiB granule | Sv39 / Sv48 |
-| Context switch | save rbx, rbp, r12–r15; interrupt handlers save xmm0–15 | save x19–x30, sp, FP/SIMD | save s0–s11, ra, sp, F/V state |
+| Context switch | save rbx, rbp, r12–r15; interrupt handlers save xmm0–15 | save x19–x30, sp, d8–d15; exceptions save q0–q31 | save s0–s11, ra, sp, F/V state |
 | Serial console | COM1 (16550) | PL011 UART | SBI debug console |
-| Keyboard | PS/2 | virtio-input (later USB) | serial console, polled every tick |
+| Keyboard | PS/2 | serial console, polled every tick | serial console, polled every tick |
 
-Limine supports all three CPU families, so the boot path and the Limine requests in `main.rs` stay the same. QEMU can emulate all three (`qemu-system-aarch64 -M virt`, `qemu-system-riscv64 -M virt`), so CI can test every port. CI builds and boots x86_64 and riscv64 today (`make ARCH=riscv64 test`); on RISC-V, Limine runs as a UEFI program on the edk2 firmware, and QEMU runs with `acpi=off` so Limine reads the CPU features from the device tree.
+Limine supports all three CPU families, so the boot path and the Limine requests in `main.rs` stay the same. QEMU can emulate all three (`qemu-system-aarch64 -M virt`, `qemu-system-riscv64 -M virt`), so CI can test every port. CI builds and boots all three (`make ARCH=riscv64 test`, `make ARCH=aarch64 test`); on RISC-V and ARM, Limine runs as a UEFI program on the edk2 firmware, and QEMU runs with `acpi=off` so Limine reads the hardware from the device tree.
 
 ## The QPU is a device, not an architecture
 
@@ -73,4 +74,4 @@ All CPUs run tasks. Every CPU has its own Local APIC timer and its own idle task
 1. Scale better on many CPUs: today all CPUs share one task table and lock. Next are per-CPU run queues with work stealing, and inter-processor interrupts so an idle CPU wakes at once instead of at its next timer tick.
 2. User mode: separate address spaces, system calls (`syscall`/`sysret`), loading programs.
 3. Even faster quantum simulation: SSE2 is on (own target `kernel/x86_64-lemos.json`, about 8 times faster than soft-float). AVX would need XSAVE and a check of the CPU's features at boot.
-4. Second port: aarch64 in QEMU's `virt` machine (GIC, generic timer, PL011). For riscv64: more harts, the PLIC for device interrupts, and reading the timer frequency from the device tree.
+4. Ports: more cores on riscv64 and aarch64 (SBI HSM, PSCI CPU_ON), device interrupts (PLIC, GIC SPIs), virtio-input and a graphics console there, and reading the timer frequency from the device tree.
