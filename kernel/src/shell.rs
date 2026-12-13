@@ -213,8 +213,9 @@ fn sysinfo(_args: &str) {
     kprintln!("lemOS {}", env!("CARGO_PKG_VERSION"));
     kprintln!("  architecture  {}", arch::NAME);
     kprintln!(
-        "  CPUs          {} (lemOS uses 1 so far)",
-        arch::cpu_count()
+        "  CPUs          {} found, {} online (tasks run on CPU 0 so far)",
+        arch::cpu_count(),
+        arch::cpus_online()
     );
     kprintln!("  interrupts    {}", arch::interrupt_controller());
     kprintln!("  timer         {} Hz", time::TIMER_HZ);
