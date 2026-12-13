@@ -29,6 +29,8 @@ pub mod command;
 pub mod compiler;
 pub mod noise;
 pub mod placement;
+pub mod qec;
+pub mod realtime;
 pub mod regions;
 pub mod topology;
 
@@ -195,6 +197,7 @@ fn noisy_shots_parallel(
     chip: Chip,
     compiled: Compiled,
     noise: ChipNoise,
+    feedback_ns: u32,
     shots: u32,
 ) -> Result<BTreeMap<usize, u32>, &'static str> {
     struct Shared {
@@ -221,7 +224,7 @@ fn noisy_shots_parallel(
         let work = move || {
             let mut local: BTreeMap<usize, u32> = BTreeMap::new();
             for _ in 0..mine {
-                match shared.chip.run(&shared.compiled, &shared.noise) {
+                match shared.chip.run(&shared.compiled, &shared.noise, feedback_ns) {
                     Ok(mut state) => {
                         let index = state.measure_all();
                         let bits = shared.chip.readout(index, &shared.compiled, &shared.noise);
@@ -379,10 +382,11 @@ pub fn execute(
     let n = compiled.logical_qubits;
     let mut counts: BTreeMap<usize, u32> = BTreeMap::new();
 
-    if noise.gates_are_ideal() {
+    let feedback_ns = realtime::path().latency_ns();
+    if noise.gates_are_ideal() && !compiled.is_dynamic() {
         // Ohne Gatterfehler ist der Endzustand immer gleich: einmal rechnen,
         // dann nur noch würfeln.
-        let state = chip.run(compiled, &ChipNoise::IDEAL)?;
+        let state = chip.run(compiled, &ChipNoise::IDEAL, 0)?;
         let mut cumulative = Vec::new();
         cumulative
             .try_reserve_exact(state.amplitudes().len())
@@ -403,7 +407,7 @@ pub fn execute(
     } else {
         // Mit Rauschen sieht jeder Shot anders aus, und jeder kostet einen
         // ganzen Simulationslauf. Darum teilen wir die Shots auf alle CPUs auf.
-        counts = noisy_shots_parallel(chip, compiled.clone(), *noise, shots)?;
+        counts = noisy_shots_parallel(chip, compiled.clone(), *noise, feedback_ns, shots)?;
     }
 
     let mut counts: Vec<(usize, u32)> = counts.into_iter().collect();
@@ -425,13 +429,16 @@ pub fn execute(
 /// idealen überein? 1.0 heißt: exakt derselbe Zustand, bis auf eine globale
 /// Phase. Damit lässt sich der Compiler prüfen.
 pub fn fidelity(circuit: &Circuit) -> Result<f64, &'static str> {
+    if circuit.is_dynamic() {
+        return Err("compare needs a circuit without measure, reset, if or decode");
+    }
     let ideal = circuit
         .simulate_ideal()
         .ok_or("could not simulate the circuit")?;
     let compiled =
         compile(circuit, &TOPOLOGY).map_err(|_| "circuit needs more qubits than the chip has")?;
     let chip = Chip::new(&compiled)?;
-    let state = chip.run(&compiled, &ChipNoise::IDEAL)?;
+    let state = chip.run(&compiled, &ChipNoise::IDEAL, 0)?;
     let (mut re, mut im) = (0.0, 0.0);
     for (index, c) in state.amplitudes().iter().enumerate() {
         if c.norm_sqr() < 1e-20 || !chip.ancillas_zero(index, &compiled) {
@@ -461,12 +468,9 @@ impl Chip {
             used[p] = true;
         }
         for op in &compiled.ops {
-            match *op {
-                Native::Rz(q, _) | Native::Sx(q) | Native::X(q) => used[q] = true,
-                Native::Cz(a, b) => {
-                    used[a] = true;
-                    used[b] = true;
-                }
+            let (touched, n) = op.touched();
+            for &q in &touched[..n] {
+                used[q] = true;
             }
         }
         let mut compact = [usize::MAX; MAX_PHYSICAL];
@@ -483,32 +487,107 @@ impl Chip {
         Ok(Chip { compact, qubits })
     }
 
-    fn run(&self, compiled: &Compiled, noise: &ChipNoise) -> Result<State, &'static str> {
+    /// Ein Shot. `feedback_ns` ist die Wartezeit, bis eine klassische
+    /// Entscheidung nach einer Messung fällt (siehe [`realtime`]).
+    fn run(
+        &self,
+        compiled: &Compiled,
+        noise: &ChipNoise,
+        feedback_ns: u32,
+    ) -> Result<State, &'static str> {
         let mut state = State::new(self.qubits).map_err(|_| "not enough memory for the qubits")?;
         let c = |p: usize| self.compact[p];
+        // Klassisches Register und ob seit der letzten Entscheidung gemessen
+        // wurde (dann muss der Chip auf die Rückkopplung warten).
+        let mut bits = 0u64;
+        let mut fresh_measurement = false;
+        let mut decoder = qec::RepetitionDecoder::new();
         for op in &compiled.ops {
-            let _ = match *op {
-                Native::Rz(q, theta) => state.apply(&gates::rz(theta), c(q)),
-                Native::Sx(q) => state.apply(&SX, c(q)),
-                Native::X(q) => state.apply(&gates::X, c(q)),
-                Native::Cz(a, b) => state.apply_controlled(&gates::Z, c(a), c(b)),
-            };
             match *op {
-                Native::Rz(..) => {} // virtuell auf echter Hardware, also ohne Fehler
-                Native::Sx(q) | Native::X(q) => {
-                    noise::depolarize(&mut state, c(q), noise.single[q]);
-                    noise::damp(&mut state, c(q), noise.damping[q]);
+                Native::Rz(q, theta) => {
+                    // Virtuell auf echter Hardware, also ohne Fehler.
+                    let _ = state.apply(&gates::rz(theta), c(q));
+                }
+                Native::Sx(q) => {
+                    let _ = state.apply(&SX, c(q));
+                    self.gate_noise(&mut state, noise, q);
+                }
+                Native::X(q) => {
+                    let _ = state.apply(&gates::X, c(q));
+                    self.gate_noise(&mut state, noise, q);
                 }
                 Native::Cz(a, b) => {
+                    let _ = state.apply_controlled(&gates::Z, c(a), c(b));
                     let p = noise.two(a, b);
                     for q in [a, b] {
                         noise::depolarize(&mut state, c(q), p);
                         noise::damp(&mut state, c(q), noise.damping[q]);
                     }
                 }
+                Native::Measure(q, bit) => {
+                    let mut one = state.measure(c(q)).map_err(|_| "measurement failed")?;
+                    if noise.readout[q] > 0.0 && random() < noise.readout[q] {
+                        one = !one;
+                    }
+                    bits = (bits & !(1 << bit)) | (u64::from(one) << bit);
+                    fresh_measurement = true;
+                }
+                Native::Reset(q) => {
+                    if state.measure(c(q)).map_err(|_| "reset failed")? {
+                        let _ = state.apply(&gates::X, c(q));
+                    }
+                }
+                Native::CondX(bit, q) | Native::CondZ(bit, q) => {
+                    self.wait_for_feedback(&mut state, noise, feedback_ns, &mut fresh_measurement);
+                    if bits & (1 << bit) != 0 {
+                        if matches!(op, Native::CondX(..)) {
+                            let _ = state.apply(&gates::X, c(q));
+                            self.gate_noise(&mut state, noise, q);
+                        } else {
+                            let _ = state.apply(&gates::Z, c(q));
+                        }
+                    }
+                }
+                Native::Delay(q, ns) => realtime::idle(&mut state, c(q), noise.damping[q], ns),
+                Native::Decode(a, b, d, s1, s2) => {
+                    self.wait_for_feedback(&mut state, noise, feedback_ns, &mut fresh_measurement);
+                    let flip = decoder.step(bits & (1 << s1) != 0, bits & (1 << s2) != 0);
+                    if let Some(i) = flip {
+                        let q = [a, b, d][i];
+                        let _ = state.apply(&gates::X, c(q));
+                        self.gate_noise(&mut state, noise, q);
+                        qec::count_correction();
+                    }
+                }
             }
         }
         Ok(state)
+    }
+
+    fn gate_noise(&self, state: &mut State, noise: &ChipNoise, q: usize) {
+        noise::depolarize(state, self.compact[q], noise.single[q]);
+        noise::damp(state, self.compact[q], noise.damping[q]);
+    }
+
+    /// Nach einer Messung warten alle benutzten Qubits, bis die klassische
+    /// Entscheidung gefallen ist. Mehrere Entscheidungen nach derselben
+    /// Messung kosten die Wartezeit nur einmal.
+    fn wait_for_feedback(
+        &self,
+        state: &mut State,
+        noise: &ChipNoise,
+        feedback_ns: u32,
+        fresh_measurement: &mut bool,
+    ) {
+        if !*fresh_measurement {
+            return;
+        }
+        *fresh_measurement = false;
+        for p in 0..MAX_PHYSICAL {
+            if self.compact[p] != usize::MAX {
+                realtime::idle(state, self.compact[p], noise.damping[p], feedback_ns);
+            }
+        }
     }
 
     /// Liest den Basiszustand `index` aus: Bitfolge der logischen Qubits,
