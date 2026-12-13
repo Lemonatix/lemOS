@@ -149,36 +149,63 @@ fn assign(
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| degree(b).cmp(&degree(a)).then(a.cmp(&b)));
 
-    let distance = |a: usize, b: usize| topology.shortest_path_within(a, b, region).len() - 1;
-    let mut layout = alloc::vec![usize::MAX; n];
-    let mut used: u16 = 0;
-    for &logical in &order {
-        let mut pick: Option<(usize, (u64, f64))> = None;
-        for &p in &physical {
-            if used & (1 << p) != 0 {
-                continue;
-            }
-            // Abstand zu den schon platzierten Partnern, gewichtet mit der
-            // Zahl gemeinsamer Gatter. Beim ersten Qubit zählen die
-            // Nachbarn im Bereich (mehr ist besser).
-            let spread: u64 = (0..n)
-                .filter(|&other| layout[other] != usize::MAX)
-                .map(|other| u64::from(weight[logical][other]) * distance(p, layout[other]) as u64)
-                .sum();
-            let crowd = topology
-                .neighbors(p)
-                .filter(|&m| region & (1 << m) != 0)
-                .count() as u64;
-            let key = (spread * 8 + (8 - crowd), cost(p, noise));
-            if pick.is_none_or(|(_, best)| key.0 < best.0 || (key.0 == best.0 && key.1 < best.1)) {
-                pick = Some((p, key));
+    // Abstände innerhalb des Bereichs, einmal ausgerechnet.
+    let mut distance = [[0u64; MAX_PHYSICAL]; MAX_PHYSICAL];
+    for &a in &physical {
+        for &b in &physical {
+            distance[a][b] = (topology.shortest_path_within(a, b, region).len() - 1) as u64;
+        }
+    }
+    // Wie viele SWAPs eine Zuordnung ungefähr kostet: jedes Gatter zwischen
+    // Qubits, die nicht nebeneinander liegen, zählt mit dem Abstand.
+    let routing = |layout: &[usize]| -> u64 {
+        let mut total = 0;
+        for a in 0..n {
+            for b in a + 1..n {
+                total += u64::from(weight[a][b]) * (distance[layout[a]][layout[b]] - 1);
             }
         }
-        let (p, _) = pick.expect("region has n qubits");
-        layout[logical] = p;
-        used |= 1 << p;
+        total
+    };
+
+    // Das erste (meistbenutzte) logische Qubit probehalber auf jedes
+    // physische Qubit setzen, die übrigen gierig daneben. Die Zuordnung mit
+    // den wenigsten SWAPs gewinnt, bei Gleichstand die mit den besseren Qubits.
+    let mut best: Option<(Vec<usize>, u64, f64)> = None;
+    for &start in &physical {
+        let mut layout = alloc::vec![usize::MAX; n];
+        let mut used: u16 = 0;
+        for (i, &logical) in order.iter().enumerate() {
+            let mut pick: Option<(usize, (u64, f64))> = None;
+            for &p in &physical {
+                if used & (1 << p) != 0 || (i == 0 && p != start) {
+                    continue;
+                }
+                // Abstand zu den schon platzierten Partnern, gewichtet mit
+                // der Zahl gemeinsamer Gatter.
+                let spread: u64 = (0..n)
+                    .filter(|&other| layout[other] != usize::MAX)
+                    .map(|other| u64::from(weight[logical][other]) * distance[p][layout[other]])
+                    .sum();
+                let key = (spread, cost(p, noise));
+                if pick.is_none_or(|(_, b)| key.0 < b.0 || (key.0 == b.0 && key.1 < b.1)) {
+                    pick = Some((p, key));
+                }
+            }
+            let (p, _) = pick.expect("region has n qubits");
+            layout[logical] = p;
+            used |= 1 << p;
+        }
+        let swaps = routing(&layout);
+        let quality: f64 = layout.iter().map(|&p| cost(p, noise)).sum();
+        if best
+            .as_ref()
+            .is_none_or(|(_, s, q)| swaps < *s || (swaps == *s && quality < *q))
+        {
+            best = Some((layout, swaps, quality));
+        }
     }
-    layout
+    best.expect("region is not empty").0
 }
 
 /// Geschätzte Wahrscheinlichkeit für einen fehlerfreien Shot.
