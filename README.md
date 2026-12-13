@@ -60,6 +60,11 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] virtual QPU device: 4x4 qubit grid, native gates, compiler with routing, noise, job queue (lemsh command `qpu`)
    - [x] QPU managed by the kernel like a device, with its own service task `qpud` that runs jobs in the background
    - [x] driver interface `QpuBackend`: devices `qpu0` (simulated chip with noise) and `qpu1` (ideal simulator) are interchangeable (`qpu devices`, `qpu use N`)
+   - [x] qubits as a managed resource: the kernel splits the chip into regions, so several jobs run side by side on one QPU, with a free qubit between them against crosstalk (`qpu regions`, `qpu submit SHOTS COPIES`)
+   - [x] noise-aware placement: every qubit and coupler has its own, drifting error rates; jobs go to the best free qubits (`qpu compile` shows where and the estimated success)
+   - [x] calibration service `qcald`: recalibrates qubits that drifted or got old in the background, but never qubits a job is using (`qpu calib`)
+   - [ ] hybrid real-time tasks: measure, decide classically and continue inside one circuit
+   - [ ] error correction as a kernel service: logical qubits instead of physical ones
  - Filesystem and basic I/O
  - GUI prototype
  - Package manager (lemonpkg?)
