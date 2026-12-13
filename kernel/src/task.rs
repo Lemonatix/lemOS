@@ -1,23 +1,29 @@
 //! Aufgaben (Tasks) und der Scheduler.
 //!
 //! Ein Task ist ein Faden der Ausführung mit eigenem Stack: die Shell, der
-//! QPU-Dienst `qpud`, der Leerlauf-Task `idle`. Der Scheduler verteilt die CPU
-//! reihum (Round Robin): Jeder Task darf eine Zeitscheibe lang rechnen, dann
-//! unterbricht ihn der Timer-Interrupt und der nächste ist dran (präemptives
-//! Multitasking, wie in Linux). Ein Task, der auf etwas wartet (eine Taste,
-//! einen QPU-Job, das Ende einer Pause), ist blockiert und bekommt so lange
-//! keine Rechenzeit.
+//! QPU-Dienst `qpud`, die Leerlauf-Tasks `idle/N`. Der Scheduler verteilt die
+//! CPUs reihum (Round Robin): Jeder Task darf eine Zeitscheibe lang rechnen,
+//! dann unterbricht ihn der Timer-Interrupt seiner CPU und der nächste ist
+//! dran (präemptives Multitasking, wie in Linux). Alle CPUs teilen sich eine
+//! Tabelle; ein bereiter Task läuft auf der CPU, die ihn zuerst findet. Ein
+//! Task, der auf etwas wartet (eine Taste, einen QPU-Job, das Ende einer
+//! Pause), ist blockiert und bekommt so lange keine Rechenzeit.
+//!
+//! Jede CPU hat ihren eigenen Leerlauf-Task. Er läuft nur, wenn sonst nichts
+//! zu tun ist, und legt die CPU bis zum nächsten Interrupt schlafen.
 //!
 //! Jeder Stack liegt in einem eigenen Bereich des Adressraums. Darunter liegt
 //! eine Schutzseite (Guard Page), die nie eingeblendet wird: Läuft ein Stack
 //! über, gibt es einen Page Fault mit klarer Meldung statt stiller
 //! Speicherverwüstung.
 //!
-//! Regeln, damit nichts hängen bleibt (wir haben nur eine CPU, und eine
-//! Spinlock-Warteschleife mit ausgeschalteten Interrupts wäre für immer):
+//! Regeln, damit nichts hängen bleibt:
 //! - Die Tabelle wird nur mit ausgeschalteten Interrupts gesperrt.
-//! - Mit ausgeschalteten Interrupts wird nie Heap-Speicher angefordert oder
-//!   freigegeben. Darum gibt es eine feste Zahl von Plätzen ([`MAX_TASKS`]).
+//! - Unter dieser Sperre wird nie Heap-Speicher angefordert oder freigegeben.
+//!   Darum gibt es eine feste Zahl von Plätzen ([`MAX_TASKS`]).
+//! - Ein Task, dessen Register gerade noch gesichert werden (`saving`), darf
+//!   auf keiner anderen CPU starten. Der Kontextwechsel löscht die Markierung
+//!   erst, wenn der alte Stack fertig gesichert ist.
 
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +34,9 @@ use crate::arch;
 use crate::time;
 
 /// So viele Tasks kann es gleichzeitig geben.
-pub const MAX_TASKS: usize = 32;
+pub const MAX_TASKS: usize = 64;
+/// So viele CPUs kann der Scheduler verwalten.
+pub const MAX_CPUS: usize = 16;
 /// Größe eines Task-Stacks.
 const STACK_SIZE: u64 = 64 * 1024;
 /// Die Schutzseite unter jedem Stack.
@@ -65,26 +73,58 @@ struct Task {
     state: State,
     /// Gespeicherter Stackzeiger, solange der Task nicht läuft.
     rsp: u64,
-    /// Ob der Task einen eigenen Stack in seinem Platz hat (der Boot-Task
-    /// benutzt den Stack von Limine).
+    /// 1, solange ein Kontextwechsel die Register dieses Tasks noch sichert.
+    saving: u8,
+    /// Ob der Task einen eigenen Stack in seinem Platz hat (Boot- und
+    /// Leerlauf-Tasks weiterer CPUs benutzen den Stack von Limine).
     own_stack: bool,
+    /// Leerlauf-Task dieser CPU: läuft nur dort und nur, wenn nichts anderes geht.
+    idle_of: Option<usize>,
+    /// Auf welcher CPU der Task zuletzt lief.
+    cpu: usize,
     entry: Option<Box<dyn FnOnce() + Send>>,
     /// Verbrauchte Rechenzeit in Ticks.
     cpu_ticks: u64,
 }
 
+impl Task {
+    fn new(name: &'static str, state: State) -> Self {
+        Task {
+            pid: 0,
+            name,
+            state,
+            rsp: 0,
+            saving: 0,
+            own_stack: false,
+            idle_of: None,
+            cpu: 0,
+            entry: None,
+            cpu_ticks: 0,
+        }
+    }
+}
+
+struct Cpu {
+    /// Platz des Tasks, der gerade auf dieser CPU läuft.
+    current: usize,
+    /// Platz des Leerlauf-Tasks dieser CPU.
+    idle: usize,
+    slice_left: u32,
+}
+
 struct Scheduler {
     tasks: [Option<Box<Task>>; MAX_TASKS],
-    current: usize,
+    cpus: [Option<Cpu>; MAX_CPUS],
     next_pid: Pid,
-    slice_left: u32,
+    /// Wo die Suche nach dem nächsten Task beginnt (reihum für alle CPUs).
+    cursor: usize,
 }
 
 static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler {
     tasks: [const { None }; MAX_TASKS],
-    current: 0,
+    cpus: [const { None }; MAX_CPUS],
     next_pid: 0,
-    slice_left: TIME_SLICE,
+    cursor: 0,
 });
 
 /// Erst wenn das gesetzt ist, unterbricht der Timer die Tasks.
@@ -94,41 +134,73 @@ fn stack_bottom(slot: usize) -> u64 {
     STACK_REGION + slot as u64 * (STACK_SIZE + GUARD_SIZE) + GUARD_SIZE
 }
 
-/// Macht den laufenden Code zum Task `name` (Platz 1, PID 1, wie `init`
-/// in Unix) und legt den Leerlauf-Task `idle` an (PID 0).
+impl Scheduler {
+    fn cpu(&mut self) -> &mut Cpu {
+        self.cpus[arch::cpu_index()]
+            .as_mut()
+            .expect("diese CPU ist beim Scheduler nicht angemeldet")
+    }
+
+    fn current(&mut self) -> &mut Task {
+        let slot = self.cpu().current;
+        self.tasks[slot].as_mut().unwrap()
+    }
+
+    fn add_cpu(&mut self, cpu: usize, current: usize, idle: usize) {
+        self.cpus[cpu] = Some(Cpu {
+            current,
+            idle,
+            slice_left: TIME_SLICE,
+        });
+    }
+
+    fn insert(&mut self, mut task: Box<Task>) -> Option<usize> {
+        let slot = self.tasks.iter().position(Option::is_none)?;
+        task.pid = self.next_pid;
+        self.next_pid += 1;
+        self.tasks[slot] = Some(task);
+        Some(slot)
+    }
+}
+
+/// Startet den Scheduler auf der ersten CPU: Der laufende Code wird zum
+/// Task `name` (PID 1, wie `init` in Unix), dazu kommt der Leerlauf-Task
+/// `idle/0` (PID 0) mit eigenem Stack.
 pub fn init(name: &'static str) {
-    let idle = Box::new(Task {
-        pid: 0,
-        name: "idle",
-        state: State::Ready,
-        rsp: 0,
-        own_stack: true,
-        entry: Some(Box::new(idle_loop)),
-        cpu_ticks: 0,
-    });
-    let boot = Box::new(Task {
-        pid: 1,
-        name,
-        state: State::Running,
-        rsp: 0,
-        own_stack: false,
-        entry: None,
-        cpu_ticks: 0,
-    });
+    let mut idle = Box::new(Task::new("idle/0", State::Ready));
+    idle.own_stack = true;
+    idle.idle_of = Some(0);
+    idle.entry = Some(Box::new(|| idle_loop()));
+    let boot = Box::new(Task::new(name, State::Running));
+    // Platz 0 bekommt der Leerlauf-Task, also auch der Stack von Platz 0.
     arch::paging::map_memory(stack_bottom(0), STACK_SIZE);
+    idle.rsp = arch::context::prepare(stack_bottom(0) + STACK_SIZE, 0);
     arch::without_interrupts(|| {
         let mut s = SCHEDULER.lock();
-        let mut idle = idle;
-        idle.rsp = arch::context::prepare(stack_bottom(0) + STACK_SIZE, 0);
-        s.tasks[0] = Some(idle);
-        s.tasks[1] = Some(boot);
-        s.current = 1;
-        s.next_pid = 2;
+        let idle = s.insert(idle).unwrap();
+        let boot = s.insert(boot).unwrap();
+        s.add_cpu(arch::cpu_index(), boot, idle);
     });
     ACTIVE.store(true, Ordering::Release);
 }
 
-fn idle_loop() {
+/// Meldet eine weitere CPU an. Ihr Boot-Code wird zu ihrem Leerlauf-Task
+/// `name`. Danach muss die CPU nur noch ihren Timer starten und
+/// [`idle_loop`] laufen lassen.
+pub fn init_ap(cpu: usize, name: &'static str) {
+    let mut idle = Box::new(Task::new(name, State::Running));
+    idle.idle_of = Some(cpu);
+    idle.cpu = cpu;
+    arch::without_interrupts(|| {
+        let mut s = SCHEDULER.lock();
+        let slot = s.insert(idle).expect("kein Platz fuer den Leerlauf-Task");
+        s.add_cpu(cpu, slot, slot);
+    });
+}
+
+/// Was eine CPU tut, wenn es nichts zu tun gibt: schlafen bis zum nächsten
+/// Interrupt. Der Timer weckt sie und schaut, ob Arbeit da ist.
+pub fn idle_loop() -> ! {
     loop {
         arch::enable_interrupts_and_wait();
     }
@@ -137,27 +209,15 @@ fn idle_loop() {
 /// Startet `f` als neuen Task und gibt seine PID zurück.
 pub fn spawn(name: &'static str, f: impl FnOnce() + Send + 'static) -> Option<Pid> {
     reap();
-    let entry: Box<dyn FnOnce() + Send> = Box::new(f);
-    let mut task = Box::new(Task {
-        pid: 0,
-        name,
-        state: State::Ready,
-        rsp: 0,
-        own_stack: true,
-        entry: Some(entry),
-        cpu_ticks: 0,
-    });
+    let mut task = Box::new(Task::new(name, State::Sleeping(u64::MAX)));
+    task.own_stack = true;
+    task.entry = Some(Box::new(f));
     // Einen freien Platz belegen. Bis der Stack fertig ist, "schläft" der
     // Task für immer, damit der Scheduler ihn nicht zu früh startet.
-    task.state = State::Sleeping(u64::MAX);
     let (slot, pid) = arch::without_interrupts(|| {
         let mut s = SCHEDULER.lock();
-        let slot = s.tasks.iter().position(Option::is_none)?;
-        let pid = s.next_pid;
-        s.next_pid += 1;
-        task.pid = pid;
-        s.tasks[slot] = Some(task);
-        Some((slot, pid))
+        let slot = s.insert(task)?;
+        Some((slot, s.tasks[slot].as_ref().unwrap().pid))
     })?;
     arch::paging::map_memory(stack_bottom(slot), STACK_SIZE);
     let rsp = arch::context::prepare(stack_bottom(slot) + STACK_SIZE, slot as u64);
@@ -176,9 +236,9 @@ fn reap() {
     loop {
         let dead = arch::without_interrupts(|| {
             let mut s = SCHEDULER.lock();
-            let current = s.current;
-            let slot = s.tasks.iter().enumerate().position(|(i, t)| {
-                i != current && t.as_ref().is_some_and(|t| t.state == State::Dead)
+            let slot = s.tasks.iter().position(|t| {
+                t.as_ref()
+                    .is_some_and(|t| t.state == State::Dead && t.saving == 0)
             })?;
             s.tasks[slot].take().map(|task| (slot, task))
         });
@@ -206,33 +266,31 @@ pub extern "C" fn entry(slot: u64) -> ! {
 /// Beendet den laufenden Task.
 pub fn exit() -> ! {
     arch::disable_interrupts();
-    {
-        let mut s = SCHEDULER.lock();
-        let current = s.current;
-        if let Some(task) = s.tasks[current].as_mut() {
-            task.state = State::Dead;
-        }
-    }
+    SCHEDULER.lock().current().state = State::Dead;
     schedule();
     unreachable!("ein beendeter Task wurde wieder eingeplant");
 }
 
-/// Wählt den nächsten Task und wechselt zu ihm. Nur mit ausgeschalteten
-/// Interrupts aufrufen.
+/// Wählt den nächsten Task für diese CPU und wechselt zu ihm. Nur mit
+/// ausgeschalteten Interrupts aufrufen.
 fn schedule() {
-    let (old, new) = {
+    let (old_rsp, old_saving, new_rsp) = {
         let mut s = SCHEDULER.lock();
         let now = time::ticks();
-        let current = s.current;
-        if let Some(task) = s.tasks[current].as_mut()
-            && task.state == State::Running
-        {
-            task.state = State::Ready;
+        let cpu = arch::cpu_index();
+        let (current, idle) = {
+            let c = s.cpu();
+            c.slice_left = TIME_SLICE;
+            (c.current, c.idle)
+        };
+        if s.tasks[current].as_ref().unwrap().state == State::Running {
+            s.tasks[current].as_mut().unwrap().state = State::Ready;
         }
-        // Reihum den nächsten bereiten Task suchen, idle (Platz 0) zuletzt.
+        // Reihum den nächsten bereiten Task suchen. Leerlauf-Tasks zählen
+        // nicht, und ein Task, der gerade noch gesichert wird, auch nicht.
+        let start = s.cursor;
         let next = (1..=MAX_TASKS)
-            .map(|i| (current + i) % MAX_TASKS)
-            .filter(|&i| i != 0)
+            .map(|i| (start + i) % MAX_TASKS)
             .find(|&i| {
                 s.tasks[i].as_mut().is_some_and(|t| {
                     if let State::Sleeping(until) = t.state
@@ -240,24 +298,35 @@ fn schedule() {
                     {
                         t.state = State::Ready;
                     }
-                    t.state == State::Ready
+                    t.state == State::Ready && t.idle_of.is_none() && t.saving == 0
                 })
             })
-            .unwrap_or(0);
-        s.slice_left = TIME_SLICE;
-        s.tasks[next].as_mut().unwrap().state = State::Running;
+            .unwrap_or_else(|| {
+                // Nichts zu tun: der alte Task weiter, wenn er noch will,
+                // sonst der Leerlauf-Task dieser CPU.
+                if s.tasks[current].as_ref().unwrap().state == State::Ready {
+                    current
+                } else {
+                    idle
+                }
+            });
+        s.cursor = next;
+        let task = s.tasks[next].as_mut().unwrap();
+        task.state = State::Running;
+        task.cpu = cpu;
         if next == current {
             return;
         }
-        s.current = next;
-        let old = &raw mut s.tasks[current].as_mut().unwrap().rsp;
-        let new = s.tasks[next].as_ref().unwrap().rsp;
-        (old, new)
+        s.cpu().current = next;
+        let new_rsp = s.tasks[next].as_ref().unwrap().rsp;
+        let old = s.tasks[current].as_mut().unwrap();
+        old.saving = 1;
+        (&raw mut old.rsp, &raw mut old.saving, new_rsp)
     };
-    // Die Sperre ist hier schon wieder frei. Die Box hinter `old` bewegt
-    // sich nicht, auch wenn der Task tot ist: Aufgeräumt wird er erst, wenn
-    // ein anderer Task läuft.
-    unsafe { arch::context::switch(old, new) };
+    // Die Sperre ist hier schon wieder frei. Die Box des alten Tasks bewegt
+    // sich nicht: Aufgeräumt wird ein toter Task erst, wenn `saving` wieder
+    // 0 ist, und das setzt erst der Kontextwechsel selbst.
+    unsafe { arch::context::switch(old_rsp, new_rsp, old_saving) };
 }
 
 /// Vom Timer-Interrupt: Rechenzeit zählen und nach Ablauf der Zeitscheibe
@@ -268,13 +337,14 @@ pub fn preempt() {
     }
     let switch = {
         let mut s = SCHEDULER.lock();
-        let current = s.current;
-        if let Some(task) = s.tasks[current].as_mut() {
-            task.cpu_ticks += 1;
-        }
-        s.slice_left = s.slice_left.saturating_sub(1);
-        // Der Leerlauf-Task gibt sofort ab, wenn jemand aufgewacht ist.
-        s.slice_left == 0 || current == 0
+        let Some(c) = s.cpus[arch::cpu_index()].as_mut() else {
+            return;
+        };
+        c.slice_left = c.slice_left.saturating_sub(1);
+        let (current, idle, expired) = (c.current, c.idle, c.slice_left == 0);
+        s.tasks[current].as_mut().unwrap().cpu_ticks += 1;
+        // Der Leerlauf-Task gibt bei jedem Tick ab, falls Arbeit da ist.
+        expired || current == idle
     };
     if switch {
         schedule();
@@ -282,22 +352,22 @@ pub fn preempt() {
 }
 
 /// Blockiert den laufenden Task, bis `event` gemeldet wird und `ready()`
-/// stimmt. `ready` wird mit ausgeschalteten Interrupts geprüft, so geht kein
-/// Wecken zwischen Prüfen und Schlafen verloren. Es darf deshalb keine
-/// Sperre nehmen, die ein Task mit eingeschalteten Interrupts hält.
+/// stimmt. `ready` wird unter der Sperre des Schedulers geprüft, so geht
+/// kein Wecken verloren, auch nicht von einer anderen CPU. Es darf deshalb
+/// keine Sperre nehmen, die jemand mit eingeschalteten Interrupts hält.
 pub fn wait_for(event: Event, ready: impl Fn() -> bool) {
     loop {
         let done = arch::without_interrupts(|| {
+            if !ACTIVE.load(Ordering::Acquire) {
+                return ready();
+            }
+            let mut s = SCHEDULER.lock();
             if ready() {
                 return true;
             }
-            if ACTIVE.load(Ordering::Acquire) {
-                let mut s = SCHEDULER.lock();
-                let current = s.current;
-                s.tasks[current].as_mut().unwrap().state = State::Blocked(event);
-                drop(s);
-                schedule();
-            }
+            s.current().state = State::Blocked(event);
+            drop(s);
+            schedule();
             false
         });
         if done {
@@ -331,10 +401,7 @@ pub fn sleep_ms(ms: u64) {
         return;
     }
     arch::without_interrupts(|| {
-        let mut s = SCHEDULER.lock();
-        let current = s.current;
-        s.tasks[current].as_mut().unwrap().state = State::Sleeping(until);
-        drop(s);
+        SCHEDULER.lock().current().state = State::Sleeping(until);
         schedule();
     });
 }
@@ -344,26 +411,32 @@ pub struct Info {
     pub pid: Pid,
     pub name: &'static str,
     pub state: State,
+    pub cpu: usize,
     pub cpu_ticks: u64,
 }
 
-/// Ruft `f` für jeden Task auf.
+/// Ruft `f` für jeden Task auf, nach PID sortiert. Beendete Tasks werden
+/// vorher aufgeräumt.
 pub fn for_each(mut f: impl FnMut(Info)) {
+    reap();
     // Erst kopieren, dann ausgeben: Ausgeben darf nicht unter der Sperre passieren.
-    let mut infos: [Option<(Pid, &'static str, State, u64)>; MAX_TASKS] = [None; MAX_TASKS];
+    let mut infos: [Option<(Pid, &'static str, State, usize, u64)>; MAX_TASKS] = [None; MAX_TASKS];
     arch::without_interrupts(|| {
         let s = SCHEDULER.lock();
         for (info, task) in infos.iter_mut().zip(s.tasks.iter()) {
-            *info = task.as_ref().map(|t| (t.pid, t.name, t.state, t.cpu_ticks));
+            *info = task
+                .as_ref()
+                .map(|t| (t.pid, t.name, t.state, t.cpu, t.cpu_ticks));
         }
     });
     let mut list: alloc::vec::Vec<_> = infos.into_iter().flatten().collect();
     list.sort_by_key(|i| i.0);
-    for (pid, name, state, cpu_ticks) in list {
+    for (pid, name, state, cpu, cpu_ticks) in list {
         f(Info {
             pid,
             name,
             state,
+            cpu,
             cpu_ticks,
         });
     }
