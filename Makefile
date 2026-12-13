@@ -6,7 +6,7 @@
 #   make test     bootet headless und prüft Start, Shell und Neustart
 #   make clean    räumt build/ und kernel/target/ auf
 #
-# Andere Architektur: ARCH=riscv64 davor, z. B. "make ARCH=riscv64 test".
+# Andere Architektur: ARCH=riscv64 oder ARCH=aarch64 davor, z. B. "make ARCH=riscv64 test".
 
 ARCH    ?= x86_64
 PROFILE ?= release
@@ -16,7 +16,7 @@ BUILD  := build
 LIMINE := $(BUILD)/limine
 ISO    := $(BUILD)/lemos-$(ARCH).iso
 
-INSTALL_HINT := Installieren unter Ubuntu/Debian/WSL: sudo apt install qemu-system-x86 qemu-system-misc qemu-efi-riscv64 xorriso git make gcc, unter macOS: brew install qemu xorriso
+INSTALL_HINT := Installieren unter Ubuntu/Debian/WSL: sudo apt install qemu-system-x86 qemu-system-misc qemu-efi-riscv64 qemu-system-arm qemu-efi-aarch64 xorriso git make gcc, unter macOS: brew install qemu xorriso
 
 ifeq ($(ARCH),x86_64)
     TARGET      := x86_64-lemos
@@ -42,8 +42,21 @@ else ifeq ($(ARCH),riscv64)
     # Tasten kommen über die serielle Konsole.
     TEST_INPUT  := serial
     TEST_CPUS   := 1
+else ifeq ($(ARCH),aarch64)
+    TARGET      := aarch64-unknown-none
+    TARGET_FLAG := --target $(TARGET)
+    EFI_FILE    := BOOTAA64.EFI
+    QEMU        := qemu-system-aarch64
+    # UEFI-Firmware für ARM (Paket qemu-efi-aarch64), Limine startet als UEFI-Programm.
+    AARCH64_FIRMWARE ?= /usr/share/AAVMF/AAVMF_CODE.no-secboot.fd
+    QEMU_FLAGS  := -M virt,acpi=off -cpu cortex-a72 -m 256M -smp 1 -no-reboot \
+        -drive if=pflash,unit=0,format=raw,readonly=on,file=$(AARCH64_FIRMWARE) \
+        -drive if=pflash,unit=1,format=raw,file=$(BUILD)/aarch64-vars.fd \
+        -drive if=none,id=boot,format=raw,file=$(ISO) -device virtio-blk-device,drive=boot
+    TEST_INPUT  := serial
+    TEST_CPUS   := 1
 else
-    $(error Unbekannte Architektur '$(ARCH)'. Moeglich: x86_64, riscv64)
+    $(error Unbekannte Architektur '$(ARCH)'. Moeglich: x86_64, riscv64, aarch64)
 endif
 
 KERNEL      := kernel/target/$(TARGET)/$(PROFILE)/lemos-kernel
@@ -92,6 +105,10 @@ firmware:
 ifeq ($(ARCH),riscv64)
 	@test -f $(RISCV_FIRMWARE) || { echo "Fehler: UEFI-Firmware $(RISCV_FIRMWARE) fehlt. $(INSTALL_HINT)"; exit 1; }
 	@test -f $(BUILD)/riscv64-vars.fd || truncate -s 32M $(BUILD)/riscv64-vars.fd
+endif
+ifeq ($(ARCH),aarch64)
+	@test -f $(AARCH64_FIRMWARE) || { echo "Fehler: UEFI-Firmware $(AARCH64_FIRMWARE) fehlt. $(INSTALL_HINT)"; exit 1; }
+	@test -f $(BUILD)/aarch64-vars.fd || truncate -s 64M $(BUILD)/aarch64-vars.fd
 endif
 
 run: iso firmware
