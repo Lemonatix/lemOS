@@ -57,7 +57,7 @@ So "lemOS for QPUs" means: lemOS runs on x86_64, ARM or RISC-V and manages one o
 
 ## Scheduler rules
 
-The kernel currently uses one CPU. To avoid hangs:
+Tasks currently run on CPU 0 only; the other CPUs are started and parked. To avoid hangs:
 
 - The task table is only locked with interrupts disabled.
 - No heap memory is allocated or freed with interrupts disabled, so there is a fixed number of task slots.
@@ -66,7 +66,7 @@ The kernel currently uses one CPU. To avoid hangs:
 
 ## Next steps
 
-1. Start the other CPUs (SMP): Limine's MP request starts them, each needs its own GDT/TSS, Local APIC timer and run queue.
+1. Use the other CPUs. They already start (Limine's MP request) and get their own GDT, TSS and Local APIC, then park. Next: a run queue and a Local APIC timer per CPU, and wake-ups by inter-processor interrupts. A QPU job could then spread its shots over all CPUs.
 2. User mode: separate address spaces, system calls (`syscall`/`sysret`), loading programs.
 3. Faster quantum simulation: enable SSE/AVX in the kernel (custom target) and save the FPU state on context switch.
 4. First port: riscv64 or aarch64 in QEMU's `virt` machine.
