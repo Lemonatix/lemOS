@@ -6,9 +6,8 @@
 //! dass freigegebener Speicher wiederverwendet werden kann.
 
 use linked_list_allocator::LockedHeap;
-use x86_64::VirtAddr;
 
-use crate::memory;
+use crate::arch;
 
 /// Startadresse des Heaps. Gut wiederzuerkennen, falls mal etwas abstürzt.
 pub const HEAP_START: u64 = 0x_4444_4444_0000;
@@ -24,7 +23,7 @@ static ALLOCATOR: LockedHeap = LockedHeap::empty();
 /// Wichtig: Interrupt-Handler dürfen keinen Speicher anfordern, sonst warten
 /// sie womöglich ewig auf den Lock, den der unterbrochene Code gerade hält.
 pub fn init() {
-    memory::map_memory(VirtAddr::new(HEAP_START), HEAP_SIZE as u64);
+    arch::paging::map_memory(HEAP_START, HEAP_SIZE as u64);
     unsafe {
         ALLOCATOR.lock().init(HEAP_START as *mut u8, HEAP_SIZE);
     }
