@@ -48,6 +48,11 @@ pub fn cpu_count() -> usize {
     CPU_COUNT.load(Ordering::Relaxed)
 }
 
+/// Die Nummer der CPU, auf der dieser Code läuft (0 = die erste).
+pub fn cpu_index() -> usize {
+    smp::cpu_index()
+}
+
 /// Wie viele CPUs laufen.
 pub fn cpus_online() -> usize {
     smp::online()
