@@ -122,6 +122,23 @@ impl Circuit {
             .unwrap_or(0)
     }
 
+    /// Tiefe: die Zahl der Schritte, wenn alles parallel läuft, was parallel
+    /// laufen kann.
+    pub fn depth(&self) -> usize {
+        let mut level = [0usize; MAX_QUBITS];
+        for op in &self.ops {
+            match op.qubits() {
+                (a, Some(b)) => {
+                    let next = level[a].max(level[b]) + 1;
+                    level[a] = next;
+                    level[b] = next;
+                }
+                (a, None) => level[a] += 1,
+            }
+        }
+        level.into_iter().max().unwrap_or(0)
+    }
+
     /// Führt den Schaltkreis ideal, also ohne Chip und ohne Rauschen, auf dem
     /// Simulator aus. Dient als Referenz für den Compiler.
     pub fn simulate_ideal(&self) -> Option<State> {
