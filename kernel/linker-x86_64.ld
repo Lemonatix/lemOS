@@ -1,4 +1,4 @@
-/* Linker-Skript für den lemOS-Kernel (x86_64, Limine-Boot-Protokoll). */
+/* Linker-Skript für den lemOS-Kernel auf x86_64 (Limine-Boot-Protokoll). */
 OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(kernel_entry)
 
