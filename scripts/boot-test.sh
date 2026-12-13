@@ -146,6 +146,8 @@ wait_for "Jobs now go to qpu0" || finish "Boot-Test fehlgeschlagen: qpu use 0 kl
 # Speicher und Tasks.
 type_keys m e m ret
 wait_for "^  free " || finish "Boot-Test fehlgeschlagen: mem zeigt keinen Speicher an." 1
+type_keys m e m spc t e s t ret
+wait_for "^Buddy allocator ok" || finish "Boot-Test fehlgeschlagen: der Buddy-Allocator besteht seinen Selbsttest nicht." 1
 type_keys p s ret
 wait_for "qpud" || finish "Boot-Test fehlgeschlagen: ps zeigt den QPU-Dienst nicht." 1
 
