@@ -39,8 +39,17 @@ mod riscv64;
 #[cfg(target_arch = "riscv64")]
 pub use riscv64::*;
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "riscv64")))]
-compile_error!("lemOS laeuft auf x86_64 und riscv64. aarch64 ist geplant.");
+#[cfg(target_arch = "aarch64")]
+mod aarch64;
+#[cfg(target_arch = "aarch64")]
+pub use aarch64::*;
+
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "riscv64",
+    target_arch = "aarch64"
+)))]
+compile_error!("lemOS laeuft auf x86_64, riscv64 und aarch64.");
 
 /// Was der Bootloader dem Kernel über die Maschine verrät, unabhängig davon,
 /// welcher Bootloader und welche Architektur es ist.
