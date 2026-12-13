@@ -20,7 +20,8 @@
 //! | `serial_write(&str)`             | Text auf die serielle Schnittstelle                |
 //! | `paging::{map_memory, map_mmio, map_physical}` | Seitentabellen                       |
 //! | `context::{Context, switch, prepare}` | Kontextwechsel für den Scheduler              |
-//! | `cpu_count()`                    | Anzahl der CPUs laut Firmware                      |
+//! | `cpu_count()` / `cpus_online()`  | CPUs laut Firmware / davon gestartet              |
+//! | `start_secondary_cpus(mp)`       | weitere CPUs starten (SMP)                         |
 //! | `NAME`                           | Name der Architektur                               |
 //!
 //! Ein Quantenprozessor (QPU) ist dagegen keine eigene Architektur, auf der
