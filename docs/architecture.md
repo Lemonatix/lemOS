@@ -67,6 +67,24 @@ Other systems send a circuit to a QPU and get the whole chip for it. lemOS manag
 - **`qcald`**, the calibration service, recalibrates qubits that drifted too far or are too old. It only takes free qubits, and while it measures them no job can use them.
 - A backend takes part through `QpuBackend::claim` and `release`. Devices without regions (like `qpu1`) accept every job at once.
 
+## Real-time feedback belongs in the kernel
+
+Dynamic circuits measure a qubit in the middle of a run and decide classically what comes next (`measure`, `reset`, `if BIT x|z Q`, `decode`). While the classical side decides, every qubit waits and loses coherence. With T1 around 25 µs, *where* the decision runs matters more than anything else (`qpu/realtime.rs`):
+
+| Path | Wait | Teleportation arrives correctly |
+|------|------|------|
+| `kernel` (lemOS, next to the device) | 1 µs | about 93 % |
+| `user` (program behind a system call) | 20 µs | about 61 % |
+| `cloud` (today's remote QPUs) | 1 ms | about 50 %, i.e. random |
+
+The simulator models the wait as amplitude damping and dephasing on every qubit in the job, once per measurement. `qpu feedback` switches the path, `qpu teleport` runs all three.
+
+## Error correction is a kernel service
+
+`qpu/qec.rs` turns five physical qubits into one logical qubit with the distance-3 repetition code: three data qubits, two helpers that measure the parity of their neighbours every round. The decoder runs in the kernel inside the job and answers within the feedback window. It keeps the syndrome of the last round and only corrects when two rounds agree, so a single readout error of a helper does not cause a wrong correction; the final read-out is a majority vote. `qpu qec` compares the logical qubit with the best physical qubit kept in `|1>` for the same time: with the default noise about 11 % vs. 30 % errors after 10 rounds.
+
+The repetition code only catches bit flips. Phase errors need the surface code, which needs at least 17 qubits per logical qubit, more than the state-vector simulator handles today.
+
 So "lemOS for QPUs" means: lemOS runs on x86_64, ARM or RISC-V and manages one or more QPUs as devices.
 
 ## Scheduler rules
