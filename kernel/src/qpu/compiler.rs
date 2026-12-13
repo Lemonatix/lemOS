@@ -78,13 +78,30 @@ pub enum CompileError {
     TooManyQubits,
 }
 
+/// Kompiliert mit der einfachsten Platzierung: logisches Qubit i liegt am
+/// Anfang auf physischem Qubit i, und der ganze Chip steht zur Verfügung.
 pub fn compile(circuit: &Circuit, topology: &Topology) -> Result<Compiled, CompileError> {
     let logical_qubits = circuit.qubits();
     if logical_qubits > topology.qubits() {
         return Err(CompileError::TooManyQubits);
     }
-    // Am Anfang liegt logisches Qubit i auf physischem Qubit i.
-    let mut layout: Vec<usize> = (0..logical_qubits).collect();
+    let layout: Vec<usize> = (0..logical_qubits).collect();
+    compile_placed(circuit, topology, layout, topology.all())
+}
+
+/// Kompiliert mit einer vorgegebenen Anfangs-Platzierung `layout` (logisch →
+/// physisch). Das Routing benutzt nur die Qubits in `allowed`, so bleibt der
+/// Job in dem Bereich des Chips, den ihm der Kernel zugeteilt hat.
+pub fn compile_placed(
+    circuit: &Circuit,
+    topology: &Topology,
+    mut layout: Vec<usize>,
+    allowed: u16,
+) -> Result<Compiled, CompileError> {
+    let logical_qubits = circuit.qubits();
+    if logical_qubits > layout.len() {
+        return Err(CompileError::TooManyQubits);
+    }
     let mut emitter = Emitter::default();
     let mut swaps = 0;
 
@@ -92,7 +109,7 @@ pub fn compile(circuit: &Circuit, topology: &Topology) -> Result<Compiled, Compi
         match *op {
             Op::Swap(a, b) => layout.swap(a, b),
             Op::Cx(a, b) | Op::Cz(a, b) => {
-                swaps += route(&mut layout, a, b, topology, &mut emitter);
+                swaps += route(&mut layout, a, b, topology, allowed, &mut emitter);
                 let (pa, pb) = (layout[a], layout[b]);
                 if matches!(op, Op::Cx(..)) {
                     emitter.cx(pa, pb);
@@ -119,9 +136,10 @@ fn route(
     a: usize,
     b: usize,
     topology: &Topology,
+    allowed: u16,
     emitter: &mut Emitter,
 ) -> usize {
-    let path = topology.shortest_path(layout[a], layout[b]);
+    let path = topology.shortest_path_within(layout[a], layout[b], allowed);
     // path = [start, …, ziel]; wir laufen bis zum vorletzten Feld.
     let mut swaps = 0;
     for step in path.windows(2).take(path.len().saturating_sub(2)) {
