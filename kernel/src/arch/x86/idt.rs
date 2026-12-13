@@ -40,6 +40,7 @@ static IDT: LazyLock<InterruptDescriptorTable> = LazyLock::new(|| {
     idt
 });
 
+/// Lädt die IDT. Alle CPUs teilen sich dieselbe Tabelle.
 pub fn init() {
     IDT.load();
 }
