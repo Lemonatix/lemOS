@@ -51,13 +51,19 @@ impl Topology {
         ra.abs_diff(rb) + ca.abs_diff(cb) == 1
     }
 
-    fn neighbors(&self, q: usize) -> impl Iterator<Item = usize> + '_ {
+    pub fn neighbors(&self, q: usize) -> impl Iterator<Item = usize> + '_ {
         (0..self.qubits()).filter(move |&other| self.connected(q, other))
     }
 
+    /// Alle Qubits als Bitmaske (Bit q = Qubit q).
+    pub fn all(&self) -> u16 {
+        ((1u32 << self.qubits()) - 1) as u16
+    }
+
     /// Kürzester Weg von `from` nach `to` (beide eingeschlossen), per
-    /// Breitensuche.
-    pub fn shortest_path(&self, from: usize, to: usize) -> Vec<usize> {
+    /// Breitensuche, nur über die Qubits in `allowed`. So bleibt ein Job beim
+    /// Routing in seinem Bereich des Chips.
+    pub fn shortest_path_within(&self, from: usize, to: usize, allowed: u16) -> Vec<usize> {
         let mut previous = [usize::MAX; MAX_PHYSICAL];
         let mut queue = VecDeque::new();
         previous[from] = from;
@@ -67,11 +73,16 @@ impl Topology {
                 break;
             }
             for next in self.neighbors(q) {
-                if previous[next] == usize::MAX {
+                if previous[next] == usize::MAX && allowed & (1 << next) != 0 {
                     previous[next] = q;
                     queue.push_back(next);
                 }
             }
+        }
+        if previous[to] == usize::MAX {
+            // Kein Weg innerhalb von `allowed`. Die Platzierung wählt nur
+            // zusammenhängende Bereiche, das passiert also nicht.
+            return alloc::vec![from, to];
         }
         let mut path = alloc::vec![to];
         let mut q = to;
