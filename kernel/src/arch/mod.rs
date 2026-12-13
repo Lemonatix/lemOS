@@ -34,8 +34,13 @@ mod x86;
 #[cfg(target_arch = "x86_64")]
 pub use x86::*;
 
-#[cfg(not(target_arch = "x86_64"))]
-compile_error!("lemOS laeuft bisher nur auf x86_64. aarch64 und riscv64 sind geplant.");
+#[cfg(target_arch = "riscv64")]
+mod riscv64;
+#[cfg(target_arch = "riscv64")]
+pub use riscv64::*;
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "riscv64")))]
+compile_error!("lemOS laeuft auf x86_64 und riscv64. aarch64 ist geplant.");
 
 /// Was der Bootloader dem Kernel über die Maschine verrät, unabhängig davon,
 /// welcher Bootloader und welche Architektur es ist.
@@ -43,5 +48,7 @@ pub struct BootInfo {
     /// Ab dieser virtuellen Adresse ist der physische Speicher eingeblendet.
     pub hhdm_offset: u64,
     /// Physische Adresse der ACPI-Tabellen (RSDP), falls vorhanden.
+    /// Bisher liest nur x86_64 ACPI; RISC-V und ARM nehmen später den Device Tree.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub rsdp: Option<u64>,
 }
