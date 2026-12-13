@@ -5,7 +5,7 @@
 
 use alloc::string::String;
 
-use crate::{clear_screen, interrupts, kprint, kprintln};
+use crate::{arch, clear_screen, frames, input, kprint, kprintln, task, time};
 
 const PROMPT: &str = "lemsh> ";
 
@@ -37,6 +37,31 @@ const COMMANDS: &[Command] = &[
         run: echo,
     },
     Command {
+        name: "mem",
+        help: "shows how much memory is used and free",
+        run: mem,
+    },
+    Command {
+        name: "ps",
+        help: "lists the running tasks",
+        run: ps,
+    },
+    Command {
+        name: "uptime",
+        help: "shows how long lemOS has been running",
+        run: uptime,
+    },
+    Command {
+        name: "sysinfo",
+        help: "shows the CPU architecture, CPUs, interrupts and devices",
+        run: sysinfo,
+    },
+    Command {
+        name: "sleep",
+        help: "waits for the given number of seconds (other tasks keep running)",
+        run: sleep,
+    },
+    Command {
         name: "q",
         help: "quantum simulator with up to 16 qubits ('q' alone shows how)",
         run: crate::quantum::command,
@@ -48,7 +73,7 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "reboot",
-        help: "restarts the computer (right now it closes the terminal)",
+        help: "restarts the computer",
         run: reboot,
     },
 ];
@@ -68,7 +93,7 @@ pub fn run() -> ! {
 fn read_line(line: &mut String) {
     line.clear();
     loop {
-        match interrupts::read_key() {
+        match input::read_key() {
             '\n' => {
                 kprintln!();
                 return;
@@ -119,21 +144,89 @@ fn echo(args: &str) {
 
 fn reboot(_args: &str) {
     kprintln!("Restarting ...");
-    unsafe {
-        // Der Tastatur-Controller kann die CPU zurücksetzen: erst warten, bis
-        // er bereit ist, dann den Befehl 0xFE ("Reset-Leitung pulsen") senden.
-        let mut status = x86_64::instructions::port::Port::<u8>::new(0x64);
-        while status.read() & 0b10 != 0 {}
-        status.write(0xFE);
+    arch::reboot();
+}
 
-        // Falls das nicht klappt: eine leere IDT laden und einen Interrupt
-        // auslösen. Die CPU findet keinen Handler, gibt auf (Triple Fault)
-        // und startet neu.
-        x86_64::instructions::tables::lidt(&x86_64::structures::DescriptorTablePointer {
-            limit: 0,
-            base: x86_64::VirtAddr::zero(),
-        });
-        x86_64::instructions::interrupts::int3();
+fn mem(_args: &str) {
+    let stats = frames::stats();
+    let layout = frames::layout();
+    let used = stats.usable - stats.free;
+    kprintln!("Physical memory (4 KiB frames):");
+    kprintln!(
+        "  usable   {:>6} MiB  ({} frames)",
+        stats.usable * 4 / 1024,
+        stats.usable
+    );
+    kprintln!("  used     {:>6} KiB  ({} frames)", used * 4, used);
+    kprintln!(
+        "  free     {:>6} MiB  ({} frames)",
+        stats.free * 4 / 1024,
+        stats.free
+    );
+    kprintln!("Reserved by firmware and boot:");
+    kprintln!("  kernel   {:>6} KiB", layout.kernel / 1024);
+    kprintln!(
+        "  boot     {:>6} KiB  (Limine, page tables)",
+        layout.bootloader / 1024
+    );
+    kprintln!("  acpi     {:>6} KiB", layout.acpi / 1024);
+    kprintln!("  screen   {:>6} KiB", layout.framebuffer / 1024);
+    kprintln!("Kernel heap: {} KiB", crate::allocator::HEAP_SIZE / 1024);
+}
+
+fn ps(_args: &str) {
+    kprintln!("  PID  STATE       CPU      NAME");
+    task::for_each(|t| {
+        let state = match t.state {
+            task::State::Running => "running",
+            task::State::Ready => "ready",
+            task::State::Blocked(task::Event::Input) => "wait:key",
+            task::State::Blocked(task::Event::QpuJob) => "wait:job",
+            task::State::Sleeping(_) => "sleeping",
+            task::State::Dead => "dead",
+        };
+        let hz = u64::from(time::TIMER_HZ);
+        kprintln!(
+            "  {:>3}  {:<10} {:>4}.{:02} s  {}",
+            t.pid,
+            state,
+            t.cpu_ticks / hz,
+            (t.cpu_ticks % hz) * 100 / hz,
+            t.name
+        );
+    });
+}
+
+fn uptime(_args: &str) {
+    let ms = time::uptime_ms();
+    let s = ms / 1000;
+    kprintln!(
+        "up {}:{:02}:{:02}.{:03}",
+        s / 3600,
+        (s / 60) % 60,
+        s % 60,
+        ms % 1000
+    );
+}
+
+fn sysinfo(_args: &str) {
+    kprintln!("lemOS {}", env!("CARGO_PKG_VERSION"));
+    kprintln!("  architecture  {}", arch::NAME);
+    kprintln!(
+        "  CPUs          {} (lemOS uses 1 so far)",
+        arch::cpu_count()
+    );
+    kprintln!("  interrupts    {}", arch::interrupt_controller());
+    kprintln!("  timer         {} Hz", time::TIMER_HZ);
+    kprintln!(
+        "  QPU           virtual, {} qubits (4x4 grid), service qpud",
+        crate::qpu::topology::MAX_PHYSICAL
+    );
+}
+
+fn sleep(args: &str) {
+    match args.parse::<u64>() {
+        Ok(seconds) => task::sleep_ms(seconds * 1000),
+        Err(_) => kprintln!("usage: sleep SECONDS"),
     }
-    unreachable!();
 }
