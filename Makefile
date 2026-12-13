@@ -10,7 +10,7 @@ PROFILE ?= release
 LIMINE_BRANCH := v11.x-binary
 
 BUILD  := build
-KERNEL := kernel/target/x86_64-unknown-none/$(PROFILE)/lemos-kernel
+KERNEL := kernel/target/x86_64-lemos/$(PROFILE)/lemos-kernel
 LIMINE := $(BUILD)/limine
 ISO    := $(BUILD)/lemos.iso
 
