@@ -49,8 +49,8 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] SSE2 floating point in the kernel (own target `kernel/x86_64-lemos.json`), the quantum simulator is about 8 times faster
    - [ ] user mode, system calls and programs
    - [x] port to riscv64: boots in QEMU (`virt`) with the shell, the scheduler and the quantum stack
-   - [ ] port to aarch64
-   - [ ] riscv64: more harts (SMP), PLIC, graphics console
+   - [x] port to aarch64: boots in QEMU (`virt`, Cortex-A72) with GICv2, the generic timer, the PL011 UART, the shell, the scheduler and the quantum stack
+   - [ ] riscv64 and aarch64: more cores (SMP), device interrupts (PLIC / GIC SPIs), graphics console
  - Lemon shell (lemsh)
    - [x] help, clear, echo, reboot
    - [x] mem, ps, uptime, sysinfo, sleep
@@ -82,6 +82,7 @@ lemOS is written in Rust and boots with the [Limine](https://github.com/limine-b
 - QEMU, xorriso, git, make and a C compiler:
   - Ubuntu/Debian: `sudo apt install qemu-system-x86 xorriso git make gcc`
   - for RISC-V also: `sudo apt install qemu-system-misc qemu-efi-riscv64`
+  - for ARM also: `sudo apt install qemu-system-arm qemu-efi-aarch64`
   - macOS (Homebrew): `brew install qemu xorriso`
   - Windows: use [WSL](https://learn.microsoft.com/windows/wsl/install) with Ubuntu and follow the Ubuntu line.
 
@@ -99,7 +100,7 @@ make clean    # remove all build output
 
 The first build downloads Limine into `build/limine`.
 
-lemOS runs on more than PCs. Put `ARCH=riscv64` in front to build and boot the RISC-V version, for example `make ARCH=riscv64 run-nox`. On RISC-V the shell runs on the serial console in your terminal.
+lemOS runs on more than PCs. Put `ARCH=riscv64` or `ARCH=aarch64` in front to build and boot the RISC-V or ARM version, for example `make ARCH=aarch64 run-nox`. On RISC-V and ARM the shell runs on the serial console in your terminal.
 
 ### Project layout
 
@@ -109,7 +110,8 @@ kernel/
 ├── src/arch/         # everything CPU-specific; the rest of the kernel is portable
 │   ├── mod.rs        # the contract every architecture fulfils
 │   ├── x86/          # x86_64: GDT/TSS, IDT, ACPI, APIC, paging, context switch, serial, PS/2
-│   └── riscv64/      # riscv64: traps, SBI firmware calls (console, timer), Sv39/48 paging, context switch
+│   ├── riscv64/      # riscv64: traps, SBI firmware calls (console, timer), Sv39/48 paging, context switch
+│   └── aarch64/      # aarch64: exception vectors, GICv2, generic timer, PL011 UART, 4-level paging, context switch
 ├── src/frames.rs     # physical memory: bitmap frame allocator
 ├── src/allocator.rs  # kernel heap (Box, Vec, String)
 ├── src/task.rs       # tasks and the preemptive scheduler
