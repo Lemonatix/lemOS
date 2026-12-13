@@ -4,6 +4,13 @@ All notable changes to lemOS are listed here. lemOS uses [Semantic Versioning](h
 
 ## [Unreleased]
 
+### Quantum
+- Qubits are a resource the kernel manages: the chip is split into regions, and several jobs run side by side on one QPU, each in its own task, with a free qubit between regions against crosstalk (`qpu regions`).
+- Every qubit and coupler has its own error rates that drift over time, with occasional sudden defects (`qpu calib`, `qpu calib drift S`).
+- Noise-aware placement: jobs go to the best free qubits; `qpu compile` and the job result show the qubits and the estimated success.
+- Calibration service `qcald` recalibrates drifted or old qubits in the background, never qubits that a job is using (`qpu calib now` does it at once).
+- `qpu submit SHOTS COPIES` queues several copies of a circuit at once.
+
 ## [0.1.0] – Alpha
 
 The first version of lemOS: a Rust kernel that boots on three CPU families, a small shell, and a quantum computing stack with a virtual QPU.
