@@ -15,7 +15,7 @@ This page explains how the kernel is split so both goals stay reachable. It is l
 ├──────────────────────────────────────────────────────────────┤
 │ Portable kernel core                                          │
 │  task.rs     scheduler, tasks, blocking and waking            │
-│  frames.rs   physical memory (bitmap frame allocator)         │
+│  frames.rs   physical memory (buddy allocator, 4 KiB - 4 MiB) │
 │  allocator   kernel heap                                      │
 │  time.rs     ticks, uptime          input.rs  key buffer      │
 │  quantum.rs  state-vector simulator                           │
