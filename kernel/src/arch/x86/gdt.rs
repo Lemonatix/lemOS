@@ -58,3 +58,32 @@ pub fn init() {
         load_tss(selectors.tss);
     }
 }
+
+/// Eigene GDT und eigenes TSS für eine weitere CPU (Application Processor).
+/// Jede CPU braucht ein eigenes TSS, denn die CPU markiert ein geladenes TSS
+/// als "belegt", und ein zweites Laden desselben TSS wäre ein Fehler. Die
+/// Tabellen leben für immer, darum dürfen sie mit `Box::leak` bleiben.
+pub fn init_ap() {
+    use alloc::boxed::Box;
+    use alloc::vec;
+
+    let stack = vec![0u8; STACK_SIZE].leak();
+    let mut tss = Box::new(TaskStateSegment::new());
+    tss.interrupt_stack_table[DOUBLE_FAULT_IST_INDEX as usize] =
+        VirtAddr::from_ptr(stack.as_ptr()) + STACK_SIZE as u64;
+    let tss: &'static TaskStateSegment = Box::leak(tss);
+
+    let gdt = Box::leak(Box::new(GlobalDescriptorTable::new()));
+    let code = gdt.append(Descriptor::kernel_code_segment());
+    let data = gdt.append(Descriptor::kernel_data_segment());
+    let tss_selector = gdt.append(Descriptor::tss_segment(tss));
+    let gdt: &'static GlobalDescriptorTable = gdt;
+    gdt.load();
+    unsafe {
+        CS::set_reg(code);
+        DS::set_reg(data);
+        ES::set_reg(data);
+        SS::set_reg(data);
+        load_tss(tss_selector);
+    }
+}
