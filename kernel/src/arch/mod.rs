@@ -21,6 +21,7 @@
 //! | `paging::{map_memory, map_mmio, map_physical}` | Seitentabellen                       |
 //! | `context::{Context, switch, prepare}` | Kontextwechsel für den Scheduler              |
 //! | `cpu_count()` / `cpus_online()`  | CPUs laut Firmware / davon gestartet              |
+//! | `cpu_index()`                    | Nummer der CPU, auf der der Code läuft (0 = erste) |
 //! | `start_secondary_cpus(mp)`       | weitere CPUs starten (SMP)                         |
 //! | `NAME`                           | Name der Architektur                               |
 //!
