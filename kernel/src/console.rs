@@ -79,6 +79,7 @@ impl Console {
         let glyph = font8x8::BASIC_FONTS
             .get(c)
             .or_else(|| font8x8::LATIN_FONTS.get(c))
+            .or_else(|| font8x8::BLOCK_FONTS.get(c))
             .or_else(|| font8x8::BASIC_FONTS.get('?'))
             .unwrap();
         let (x0, y0) = (self.column * GLYPH, self.row * GLYPH);
