@@ -148,6 +148,17 @@ impl QpuBackend for IdealSimulator {
     }
 
     fn run(&self, circuit: &Circuit, shots: u32, _claim: &Claim) -> Result<JobResult, &'static str> {
+        let mut counts: BTreeMap<usize, u32> = BTreeMap::new();
+        if circuit.is_dynamic() {
+            // Mit Messungen im Lauf sieht jeder Shot anders aus.
+            for _ in 0..shots {
+                let bits = circuit
+                    .simulate_shot()
+                    .ok_or("circuit is too large for the simulator")?;
+                *counts.entry(bits).or_insert(0) += 1;
+            }
+            return Ok(Self::result(circuit, counts, shots));
+        }
         let state = circuit
             .simulate_ideal()
             .ok_or("circuit is too large for the simulator")?;
@@ -162,7 +173,6 @@ impl QpuBackend for IdealSimulator {
             sum += a.norm_sqr();
             cumulative.push(sum);
         }
-        let mut counts: BTreeMap<usize, u32> = BTreeMap::new();
         for _ in 0..shots {
             let r = random() * sum;
             let index = cumulative
@@ -170,9 +180,15 @@ impl QpuBackend for IdealSimulator {
                 .min(cumulative.len() - 1);
             *counts.entry(index).or_insert(0) += 1;
         }
+        Ok(Self::result(circuit, counts, shots))
+    }
+}
+
+impl IdealSimulator {
+    fn result(circuit: &Circuit, counts: BTreeMap<usize, u32>, shots: u32) -> JobResult {
         let mut counts: Vec<(usize, u32)> = counts.into_iter().collect();
         counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        Ok(JobResult {
+        JobResult {
             counts,
             shots,
             logical_qubits: circuit.qubits(),
@@ -186,7 +202,7 @@ impl QpuBackend for IdealSimulator {
             depth: circuit.depth(),
             qubits: 0,
             estimate: None,
-        })
+        }
     }
 }
 
