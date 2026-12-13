@@ -13,10 +13,12 @@
 use core::arch::naked_asm;
 
 /// Wechselt den Stack: speichert den aktuellen Stackzeiger nach `*old` und
-/// macht mit dem Stack `new` weiter. Kehrt erst zurück, wenn jemand wieder
-/// zu dieser Aufgabe wechselt. Muss mit ausgeschalteten Interrupts laufen.
+/// macht mit dem Stack `new` weiter. Sobald der alte Stack fertig gesichert
+/// ist, wird `*saved` auf 0 gesetzt; erst dann darf eine andere CPU die alte
+/// Aufgabe fortsetzen. Kehrt erst zurück, wenn jemand wieder zu dieser
+/// Aufgabe wechselt. Muss mit ausgeschalteten Interrupts laufen.
 #[unsafe(naked)]
-pub unsafe extern "C" fn switch(old: *mut u64, new: u64) {
+pub unsafe extern "C" fn switch(old: *mut u64, new: u64, saved: *mut u8) {
     naked_asm!(
         "push rbp",
         "push rbx",
@@ -25,6 +27,8 @@ pub unsafe extern "C" fn switch(old: *mut u64, new: u64) {
         "push r14",
         "push r15",
         "mov [rdi], rsp",
+        // Ab hier fasst diese CPU den alten Stack nicht mehr an.
+        "mov byte ptr [rdx], 0",
         "mov rsp, rsi",
         "pop r15",
         "pop r14",
