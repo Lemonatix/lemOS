@@ -147,9 +147,10 @@ extern "C" fn kmain() -> ! {
 
     logo::show();
     kprintln!(
-        "Welcome to lemOS {} ({})!",
+        "Welcome to lemOS {} ({}, commit {})!",
         env!("CARGO_PKG_VERSION"),
-        arch::NAME
+        arch::NAME,
+        env!("LEMOS_COMMIT")
     );
     kprintln!("From Lemaître to Lemon: the kernel is running.");
 
