@@ -187,6 +187,7 @@ pub fn init(name: &'static str) {
 /// Meldet eine weitere CPU an. Ihr Boot-Code wird zu ihrem Leerlauf-Task
 /// `name`. Danach muss die CPU nur noch ihren Timer starten und
 /// [`idle_loop`] laufen lassen.
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub fn init_ap(cpu: usize, name: &'static str) {
     let mut idle = Box::new(Task::new(name, State::Running));
     idle.idle_of = Some(cpu);
