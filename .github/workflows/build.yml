@@ -21,6 +21,8 @@ jobs:
             # Neuere Ubuntu-Versionen haben ein eigenes Paket qemu-system-riscv,
             # ältere packen RISC-V in qemu-system-misc.
             packages: qemu-system-riscv,qemu-system-misc qemu-efi-riscv64
+          - arch: aarch64
+            packages: qemu-system-arm qemu-efi-aarch64
 
     name: build (${{ matrix.arch }})
 
