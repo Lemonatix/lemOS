@@ -59,6 +59,7 @@ The name is inspired by my username <code>Lem</code>onatix, as well as
    - [x] state-vector simulator with up to 16 qubits (lemsh command `q`)
    - [x] virtual QPU device: 4x4 qubit grid, native gates, compiler with routing, noise, job queue (lemsh command `qpu`)
    - [x] QPU managed by the kernel like a device, with its own service task `qpud` that runs jobs in the background
+   - [x] driver interface `QpuBackend`: devices `qpu0` (simulated chip with noise) and `qpu1` (ideal simulator) are interchangeable (`qpu devices`, `qpu use N`)
  - Filesystem and basic I/O
  - GUI prototype
  - Package manager (lemonpkg?)
