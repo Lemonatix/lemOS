@@ -1,0 +1,72 @@
+# lemOS kernel architecture
+
+lemOS has two goals that shape the kernel:
+
+1. Run on ordinary computers: **x86_64** today, **ARM (aarch64)** and **RISC-V (riscv64)** next.
+2. Be the operating system for **quantum computers**, where the QPU is a co-processor that the kernel manages.
+
+This page explains how the kernel is split so both goals stay reachable. It is licensed under CC BY 4.0 like all docs.
+
+## Layers
+
+```plaintext
+┌──────────────────────────────────────────────────────────────┐
+│ lemsh (shell)            q, qpu, mem, ps, sysinfo, ...        │
+├──────────────────────────────────────────────────────────────┤
+│ Portable kernel core                                          │
+│  task.rs     scheduler, tasks, blocking and waking            │
+│  frames.rs   physical memory (bitmap frame allocator)         │
+│  allocator   kernel heap                                      │
+│  time.rs     ticks, uptime          input.rs  key buffer      │
+│  quantum.rs  state-vector simulator                           │
+│  qpu/        QPU device: compiler, noise, job queue, qpud     │
+├──────────────────────────────────────────────────────────────┤
+│ arch/  (one folder per CPU family, chosen at compile time)    │
+│  x86/  GDT/TSS, IDT, ACPI, Local APIC + I/O APIC, paging,     │
+│        context switch, COM1 serial, PS/2 keyboard             │
+│  aarch64/  (planned)   riscv64/  (planned)                    │
+└──────────────────────────────────────────────────────────────┘
+```
+
+The rule is the same as in Linux: only `arch/` may contain assembly, CPU registers, page table formats or interrupt controllers. Everything else talks to the hardware through the functions listed in `kernel/src/arch/mod.rs`.
+
+## What a new architecture has to provide
+
+| Area | x86_64 (done) | aarch64 (planned) | riscv64 (planned) |
+|------|---------------|-------------------|-------------------|
+| Boot | Limine | Limine (UEFI) | Limine (UEFI) |
+| Hardware description | ACPI (MADT) | ACPI or Device Tree | Device Tree |
+| Interrupt controller | Local APIC + I/O APIC | GIC | PLIC / AIA |
+| Timer | Local APIC timer, calibrated with the PIT | Generic Timer | SBI timer (`stimecmp`) |
+| Page tables | 4-level, `x86_64` crate | 4-level, 4 KiB granule | Sv39 / Sv48 |
+| Context switch | save rbx, rbp, r12–r15 | save x19–x30, sp | save s0–s11, ra, sp |
+| Serial console | COM1 (16550) | PL011 UART | 16550 / SBI console |
+| Keyboard | PS/2 | virtio-input (later USB) | virtio-input |
+
+Limine supports all three CPU families, so the boot path and the Limine requests in `main.rs` stay the same. QEMU can emulate all three (`qemu-system-aarch64 -M virt`, `qemu-system-riscv64 -M virt`), so CI can test every port.
+
+## The QPU is a device, not an architecture
+
+A quantum processor does not run an operating system itself. It is driven by a classical computer: a program builds a circuit, the system compiles it for the chip, runs it many times (shots) and returns measurement statistics. That is why lemOS treats the QPU like Linux treats a GPU:
+
+- `qpu/` is the device driver. Today it drives a simulated 4×4 chip, later the same interface (`submit`, `process`, `result`, `wait`) can drive real hardware.
+- `qpud` is the driver's kernel task. It sleeps until a job is submitted, then runs it in the background while the shell stays responsive. The scheduler shares the CPU between them.
+- The compiler (routing, decomposition, optimization) and the noise model belong to the driver, because they depend on the chip.
+
+So "lemOS for QPUs" means: lemOS runs on x86_64, ARM or RISC-V and manages one or more QPUs as devices.
+
+## Scheduler rules
+
+The kernel currently uses one CPU. To avoid hangs:
+
+- The task table is only locked with interrupts disabled.
+- No heap memory is allocated or freed with interrupts disabled, so there is a fixed number of task slots.
+- A task that waits for something (a key, a QPU job, a timeout) is blocked and gets no CPU time. The condition is checked with interrupts disabled, so no wake-up is lost.
+- Every task stack has an unmapped guard page below it. A stack overflow causes a page fault with a clear "stack overflow in task …" message.
+
+## Next steps
+
+1. Start the other CPUs (SMP): Limine's MP request starts them, each needs its own GDT/TSS, Local APIC timer and run queue.
+2. User mode: separate address spaces, system calls (`syscall`/`sysret`), loading programs.
+3. Faster quantum simulation: enable SSE/AVX in the kernel (custom target) and save the FPU state on context switch.
+4. First port: riscv64 or aarch64 in QEMU's `virt` machine.
