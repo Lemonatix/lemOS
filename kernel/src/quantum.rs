@@ -141,7 +141,7 @@ struct Rng(u64);
 impl Rng {
     fn next_u64(&mut self) -> u64 {
         if self.0 == 0 {
-            self.0 = unsafe { core::arch::x86_64::_rdtsc() } | 1;
+            self.0 = crate::arch::timestamp() | 1;
         }
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
