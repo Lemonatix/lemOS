@@ -128,7 +128,8 @@ macro_rules! kprintln {
 
 // --- Einstiegspunkt -----------------------------------------------------------
 
-#[unsafe(no_mangle)]
+/// Der Kernel beginnt hier, nachdem `arch::kernel_entry` die CPU fertig
+/// eingestellt hat.
 extern "C" fn kmain() -> ! {
     arch::early_init();
 
