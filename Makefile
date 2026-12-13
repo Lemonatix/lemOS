@@ -49,7 +49,8 @@ else ifeq ($(ARCH),aarch64)
     QEMU        := qemu-system-aarch64
     # UEFI-Firmware für ARM (Paket qemu-efi-aarch64), Limine startet als UEFI-Programm.
     AARCH64_FIRMWARE ?= /usr/share/AAVMF/AAVMF_CODE.no-secboot.fd
-    QEMU_FLAGS  := -M virt,acpi=off -cpu cortex-a72 -m 256M -smp 1 -no-reboot \
+    # -nic none: ohne Netzwerkkarte braucht QEMU kein Option-ROM (Paket ipxe-qemu).
+    QEMU_FLAGS  := -M virt,acpi=off -cpu cortex-a72 -m 256M -smp 1 -no-reboot -nic none \
         -drive if=pflash,unit=0,format=raw,readonly=on,file=$(AARCH64_FIRMWARE) \
         -drive if=pflash,unit=1,format=raw,file=$(BUILD)/aarch64-vars.fd \
         -drive if=none,id=boot,format=raw,file=$(ISO) -device virtio-blk-device,drive=boot
