@@ -117,7 +117,7 @@ fn read_line(line: &mut String) {
         match input::read_key() {
             '\n' => {
                 kprintln!();
-                remember(line);
+                remember(line.as_str());
                 return;
             }
             key @ (input::KEY_UP | input::KEY_DOWN) => {
@@ -165,7 +165,9 @@ fn remember(line: &str) {
     if history.len() == HISTORY_SIZE {
         history.pop_front();
     }
-    history.push_back(String::from(line));
+    let mut entry = String::with_capacity(line.len());
+    entry.push_str(line);
+    history.push_back(entry);
 }
 
 fn execute(line: &str) {
