@@ -198,7 +198,7 @@ impl State {
     }
 
     pub fn amplitudes(&self) -> &[Complex] {
-        &self.amplitudes
+        self.amplitudes.as_slice()
     }
 
     fn check(&self, qubit: usize) -> Result<usize, Error> {
@@ -356,7 +356,7 @@ pub fn command(args: &str) {
         return;
     };
     let rest: Vec<&str> = words.collect();
-    if let Err(message) = run(op, &rest) {
+    if let Err(message) = run(op, rest.as_slice()) {
         kprintln!("q: {message}");
     }
 }
